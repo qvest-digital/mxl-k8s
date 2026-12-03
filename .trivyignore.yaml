@@ -17,15 +17,3 @@ vulnerabilities:
       - "pkg:deb/debian/libzstd1@1.5.7%2Bdfsg-1?arch=arm64&distro=debian-13.8"
     expired_at: 2026-12-07
     statement: Present on main when the gate was introduced.
-  - id: CVE-2026-78661
-    purls:
-      - "pkg:golang/golang.org/x/net@v0.59.0"
-      - "pkg:golang/golang.org/x/net@v0.60.0"
-      - "pkg:golang/golang.org/x/net@v0.61.0"
-    expired_at: 2026-12-07
-    statement: Present on main when the gate was introduced.
-  - id: CVE-2026-78669
-    purls:
-      - "pkg:golang/golang.org/x/net@v0.59.0"
-    expired_at: 2026-12-07
-    statement: Present on main when the gate was introduced.
