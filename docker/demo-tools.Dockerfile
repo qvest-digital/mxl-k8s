@@ -24,6 +24,9 @@ RUN go install \
         github.com/qvest-digital/go-mxl/examples/read-samples@v${GO_MXL_TAG}
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
+# Changes daily so the package layer below picks up distribution security
+# fixes.
+ARG PKG_REFRESH
 RUN apt-get update && \
     apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
     rm -rf /var/lib/apt/lists/*

@@ -22,6 +22,9 @@ RUN git config --global --add safe.directory '*' && \
     CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L/opt/libmxl-monitoring" go build -trimpath -ldflags="-s -w" -o /out/mxl-fabrics-gateway ./cmd/mxl-fabrics-gateway
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
+# Changes daily so the package layer below picks up distribution security
+# fixes.
+ARG PKG_REFRESH
 RUN apt-get update && \
     apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
     rm -rf /var/lib/apt/lists/*
