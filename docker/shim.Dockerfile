@@ -19,6 +19,9 @@ COPY shim/libmxl-intent.c shim/Makefile ./
 RUN make
 
 FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=builder /src/libmxl-intent.so /opt/mxl-intent/libmxl-intent.so
 # Default: copy the .so to /shared and exit. Consumer pods override
 # the command if they need a different drop path.

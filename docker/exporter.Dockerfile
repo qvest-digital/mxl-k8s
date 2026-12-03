@@ -19,5 +19,8 @@ RUN git config --global --add safe.directory '*' && \
     go build -trimpath -ldflags="-s -w" -o /out/mxl-flow-exporter ./cmd/mxl-flow-exporter
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/mxl-flow-exporter /usr/local/bin/mxl-flow-exporter
 ENTRYPOINT ["/usr/local/bin/mxl-flow-exporter"]
