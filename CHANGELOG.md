@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0-rc.63](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.62...v1.1.0-rc.63) (2026-12-03)
+
+
+### Dependencies
+
+* **gomod:** update golang.org/x/net to v0.62.0 ([#493](https://github.com/qvest-digital/mxl-k8s/issues/493)) ([fc3537e](https://github.com/qvest-digital/mxl-k8s/commit/fc3537eaa5cb6b3e1abc11a32931e30ebfe6b6dc))
+* **image:** upgrade libzstd1 in the debian runtime images ([#492](https://github.com/qvest-digital/mxl-k8s/issues/492)) ([498ecb3](https://github.com/qvest-digital/mxl-k8s/commit/498ecb3f439a5547f355bbbe402001bf830501ce))
+
+
+### Continuous Integration
+
+* add SBOM and Trivy vulnerability gate to image builds ([#490](https://github.com/qvest-digital/mxl-k8s/issues/490)) ([ec19899](https://github.com/qvest-digital/mxl-k8s/commit/ec198990efb02173ec6b717dd31cb460374bb878))
+* refresh the OS package layers once a day ([#494](https://github.com/qvest-digital/mxl-k8s/issues/494)) ([40e9006](https://github.com/qvest-digital/mxl-k8s/commit/40e9006975f62d136e896b8f4adcfd13c12d1216))
+
 ## [1.1.0-rc.62](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.61...v1.1.0-rc.62) (2026-11-26)
 
 

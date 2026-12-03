@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.62](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.61...api/v1.1.0-rc.62) (2026-12-03)
+
+
+### Dependencies
+
+* **gomod:** update golang.org/x/net to v0.62.0 ([#493](https://github.com/qvest-digital/mxl-k8s/issues/493)) ([fc3537e](https://github.com/qvest-digital/mxl-k8s/commit/fc3537eaa5cb6b3e1abc11a32931e30ebfe6b6dc))
+
 ## [1.1.0-rc.61](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.60...api/v1.1.0-rc.61) (2026-11-24)
 
 
