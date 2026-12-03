@@ -22,6 +22,9 @@ RUN git config --global --add safe.directory '*' && \
     CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L/opt/libmxl-monitoring" go build -trimpath -ldflags="-s -w" -o /out/mxl-fabrics-gateway ./cmd/mxl-fabrics-gateway
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/mxl-fabrics-gateway /usr/local/bin/mxl-fabrics-gateway
 # libmxl-monitoring (Apache-2.0) is linked statically, with the picojson
 # (BSD-2-Clause) it is built with.

@@ -24,6 +24,9 @@ RUN go install \
         github.com/qvest-digital/go-mxl/examples/read-samples@v${GO_MXL_TAG}
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
+    rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/write-grain   /usr/local/bin/write-grain
 COPY --from=builder /out/read-grain    /usr/local/bin/read-grain
 COPY --from=builder /out/write-samples /usr/local/bin/write-samples
