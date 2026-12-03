@@ -7,15 +7,15 @@ require (
 	github.com/qvest-digital/go-mxl v1.1.0-rc.15
 	github.com/qvest-digital/mxl-k8s/api v1.1.0-rc.61 // x-release-please-version
 	golang.org/x/sys v0.50.0
-	k8s.io/apimachinery v0.37.2
-	k8s.io/client-go v0.37.2
-	sigs.k8s.io/controller-runtime v0.25.2
+	k8s.io/apimachinery v0.37.3
+	k8s.io/client-go v0.37.3
+	sigs.k8s.io/controller-runtime v0.25.3
 )
 
 require (
 	github.com/go-logr/logr v1.4.4
 	github.com/stretchr/testify v1.12.1
-	k8s.io/api v0.37.2
+	k8s.io/api v0.37.3
 )
 
 require (
