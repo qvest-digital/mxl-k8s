@@ -80,7 +80,9 @@ jobs:
         exporter:   ['docker/exporter.Dockerfile', 'exporter/**', 'api/**', 'go.work*']
         shim:       ['docker/shim.Dockerfile', 'shim/**']
         demo_tools: ['docker/demo-tools.Dockerfile']
-        workflow:   ['.github/workflows/images.yml']
+        # .trivyignore.yaml decides the vulnerability gate in build,
+        # so a change to it rebuilds and rescans every image.
+        workflow:   ['.github/workflows/images.yml', '.trivyignore.yaml']
         # True when the diff touches anything that is not
         # markdown. The negation cannot be folded into the
         # per-image filters above: dorny/paths-filter honours
@@ -691,7 +693,9 @@ jobs:
   # Per-image, per-arch build. Each cell builds on the matching native
   # runner and (when push=true) writes a per-digest entry to GHCR. The
   # digest is uploaded as an artifact so the merge job can stitch the
-  # two arches into one multi-arch manifest list per tag.
+  # two arches into one multi-arch manifest list per tag. Each cell also
+  # writes the SBOM of its image and fails on fixable HIGH and CRITICAL
+  # vulnerabilities.
   build:
     needs: meta
     # `!cancelled()` defeats the implicit success() check on needs.
@@ -731,6 +735,27 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Loaded into the runner's docker on every event, fork PRs
+      # included, so the SBOM and the vulnerability gate below see this
+      # cell's image before anything is merged. Each cell builds a
+      # single platform, which is what makes the load possible. The
+      # push below takes every layer from the builder's cache this build
+      # filled and carries the same labels, so what is scanned is what
+      # is published by digest.
+      - name: Build (load for scan)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.image.dockerfile }}
+          platforms: ${{ matrix.runner.platform }}
+          push: false
+          load: true
+          tags: local/${{ matrix.image.name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.runner.arch }}
+
       - name: Build (push by digest)
         if: needs.meta.outputs.push == 'true'
         id: push
@@ -745,18 +770,6 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.runner.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ matrix.runner.arch }}
-
-      # Fork PRs can't write to the package registry, so fall back to a
-      # local build that just validates the Dockerfile compiles.
-      - name: Build (validate only)
-        if: needs.meta.outputs.push != 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ${{ matrix.image.dockerfile }}
-          platforms: ${{ matrix.runner.platform }}
-          push: false
-          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.runner.arch }}
 
       - name: Export digest
         if: needs.meta.outputs.push == 'true'
@@ -774,6 +787,122 @@ jobs:
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
+
+      # Pinned by commit: a tag of a third-party action can be moved.
+      - name: Set up Trivy
+        uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.76.2
+
+      # The image is catalogued once. The vulnerability report, the SPDX
+      # copy and the gate below are all derived from this one CycloneDX
+      # SBOM, so what a finding was matched against is the file that is
+      # kept.
+      #
+      # Images built FROM a go-mxl image inherit rdma-core, libfabric,
+      # libmxl and its vcpkg ports, which are built from source and
+      # recorded by no package manager, so Trivy cannot see them. go-mxl
+      # ships them as CycloneDX fragments under /opt/*/share/sbom/. They
+      # are read from an exported filesystem rather than through a shell,
+      # since the distroless images have none, and their components are
+      # merged in by bom-ref: on a shared bom-ref the fragment's fields
+      # win and the properties of both are kept. An image whose final
+      # stage is a go-mxl image requires both fragments by name, so
+      # losing one fails the step.
+      - name: Generate SBOM and vulnerability report
+        env:
+          REF: local/${{ matrix.image.name }}
+          DOCKERFILE: ${{ matrix.image.dockerfile }}
+          TITLE: ${{ matrix.image.name }} ${{ matrix.runner.platform }}
+        run: |
+          set -euo pipefail
+          trivy image --quiet --format cyclonedx --output sbom.trivy.json "$REF"
+
+          cid=$(docker create "$REF")
+          docker export "$cid" > rootfs.tar
+          docker rm "$cid" > /dev/null
+          tar -tf rootfs.tar | grep -E '^opt/[^/]+/share/sbom/[^/]+\.cdx\.json$' > fragments.txt || true
+          mkdir fragments
+          if [ -s fragments.txt ]; then
+            tar -xf rootfs.tar -C fragments -T fragments.txt
+          fi
+          rm rootfs.tar
+          base=$(awk 'toupper($1) == "FROM" { from = $2 } END { print from }' "$DOCKERFILE")
+          case "$base" in
+            ghcr.io/qvest-digital/go-mxl-*)
+              for f in opt/libfabric/share/sbom/libfabric-stack.cdx.json \
+                       opt/libmxl/share/sbom/libmxl.cdx.json; do
+                if [ ! -f "fragments/$f" ]; then
+                  echo "::error::$REF is built FROM $base but lacks /$f"
+                  exit 1
+                fi
+              done
+              ;;
+          esac
+          mapfile -t frags < <(sed 's|^|fragments/|' fragments.txt)
+          jq -s '.[0].components = ([.[].components // [] | .[]] | group_by(.["bom-ref"] // tojson)
+              | map(reduce .[] as $c ({}; . + $c + {properties: ((.properties // []) + ($c.properties // []) | unique)})
+                | if .properties == [] then del(.properties) else . end)) | .[0]' \
+            sbom.trivy.json "${frags[@]}" > sbom.cdx.json
+
+          trivy sbom --quiet --format spdx-json --output sbom.spdx.json sbom.cdx.json
+          trivy sbom --quiet --format json --output report.json sbom.cdx.json
+          # What the gate below sees, and what .trivyignore.yaml accepts.
+          # report.json keeps every finding regardless.
+          {
+            echo "### Trivy: fixable HIGH and CRITICAL in ${TITLE}"
+            echo '```'
+            trivy sbom --quiet --format table --severity HIGH,CRITICAL \
+              --ignore-unfixed --ignorefile .trivyignore.yaml --show-suppressed \
+              sbom.cdx.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SBOM and report
+        uses: actions/upload-artifact@v7
+        with:
+          name: sbom-${{ matrix.image.name }}-${{ matrix.runner.arch }}-${{ github.sha }}
+          path: |
+            sbom.cdx.json
+            sbom.spdx.json
+            report.json
+
+      # Attached on main, release and manual publishes only: a pull
+      # request's per-PR tag is a test build, not a published image.
+      - name: Set up ORAS
+        if: needs.meta.outputs.push == 'true' && github.event_name != 'pull_request'
+        uses: oras-project/setup-oras@5e2f2482b30b0cb3e14e67f89a80c88c659a7c63 # v2.0.3
+        with:
+          version: 1.3.6
+
+      # Stored beside the image in GHCR as an OCI referrer, so the SBOM
+      # of a published tag outlives the workflow artifact's retention.
+      # No tag exists yet in this job, and the pushed digest is an index
+      # of the image and its provenance attestation that the merge job
+      # flattens: the tags list only the platform manifest inside it. So
+      # the SBOM goes on that manifest, which is what a tag resolves to
+      # for this platform; on the index nothing reached through a tag
+      # would find it.
+      - name: Attach SBOM to the image
+        if: needs.meta.outputs.push == 'true' && github.event_name != 'pull_request'
+        env:
+          SUBJECT: ${{ matrix.image.image }}@${{ steps.push.outputs.digest }}
+          ARCH: ${{ matrix.runner.arch }}
+        run: |
+          set -euo pipefail
+          manifest=$(docker buildx imagetools inspect --raw "$SUBJECT" |
+            jq -er --arg a "$ARCH" '.manifests[] | select(.platform.architecture == $a) | .digest')
+          oras attach --artifact-type application/vnd.cyclonedx+json \
+            "${SUBJECT%@*}@${manifest}" sbom.cdx.json:application/vnd.cyclonedx+json
+
+      # Last, so a finding fails the job without holding back the push:
+      # the merge job runs on !cancelled() and the digest is uploaded
+      # above, while images-summary still reports the failure. A finding
+      # accepted in .trivyignore.yaml does not fail it.
+      - name: Fail on fixable HIGH and CRITICAL
+        run: |
+          trivy sbom --quiet --severity HIGH,CRITICAL --ignore-unfixed \
+            --ignorefile .trivyignore.yaml --exit-code 1 sbom.cdx.json
 
   # Stitch the per-arch digests of each image into one multi-arch
   # manifest list, applying the full tag list computed by meta.
