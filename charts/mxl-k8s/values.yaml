@@ -284,7 +284,7 @@ cleanup:
     # against timeoutSeconds, so it stays small. The guard only lists
     # nodes, so a kubectl outside the server's supported version skew
     # is accepted.
-    guardImage: alpine/kubectl:1.37.2@sha256:06c6e028a77b54849182acb93e77f91f6312db02c6232e053212add91309349a
+    guardImage: alpine/kubectl:1.37.3@sha256:b35b0e25edaaa9ca3c2d2bd08a19a26983d82dfb82ab9e287f3c9610d0b5eb3d
     # @schema
     # minimum: 1
     # @schema
