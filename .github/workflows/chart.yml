@@ -11,12 +11,12 @@ on:
     branches: [main]
   # release-please.yml calls this workflow as a reusable workflow
   # when the repository release tag has just been cut, gated on the
-  # root package's release_created output. Pre-PAT a
+  # root package's release_created output. Originally a
   # release:published listener was not an option either: release-
   # please-action created the release with GITHUB_TOKEN and events
   # produced by GITHUB_TOKEN do not start downstream runs. With
-  # release-please-action now authenticated through
-  # RELEASE_PLEASE_TOKEN that restriction no longer applies, but
+  # release-please-action now authenticated through a DMF Access
+  # app token that restriction no longer applies, but
   # the explicit gating remains preferable to a tag-prefix filter
   # on release:published. workflow_dispatch covers manual recovery.
   workflow_call:
