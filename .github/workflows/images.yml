@@ -74,10 +74,10 @@ jobs:
       # The per-image filters. The dev step below reads the image
       # entries too, so they live in one place.
       FILTERS: |
-        operator:   ['docker/operator.Dockerfile', 'operator/**', 'api/**', 'go.work*']
-        agent:      ['docker/agent.Dockerfile', 'agent/**', 'api/**', 'shim/**', 'go.work*']
-        gateway:    ['docker/gateway.Dockerfile', 'gateway/**', 'api/**', 'go.work*', 'hack/build-libmxl-monitoring.sh']
-        exporter:   ['docker/exporter.Dockerfile', 'exporter/**', 'api/**', 'go.work*']
+        operator:   ['docker/operator.Dockerfile', 'operator/**', 'api/**', 'go.work*', 'LICENSE', 'hack/save-go-licenses.sh']
+        agent:      ['docker/agent.Dockerfile', 'agent/**', 'api/**', 'shim/**', 'go.work*', 'LICENSE', 'hack/save-go-licenses.sh']
+        gateway:    ['docker/gateway.Dockerfile', 'gateway/**', 'api/**', 'go.work*', 'hack/build-libmxl-monitoring.sh', 'LICENSE', 'hack/save-go-licenses.sh']
+        exporter:   ['docker/exporter.Dockerfile', 'exporter/**', 'api/**', 'go.work*', 'LICENSE', 'hack/save-go-licenses.sh']
         shim:       ['docker/shim.Dockerfile', 'shim/**']
         demo_tools: ['docker/demo-tools.Dockerfile']
         # .trivyignore.yaml decides the vulnerability gate in build,
