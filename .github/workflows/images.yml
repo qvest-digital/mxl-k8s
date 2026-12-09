@@ -802,6 +802,21 @@ jobs:
         with:
           version: v0.76.2
 
+      # Go and Syft read the licences of the Go modules for the SBOM
+      # step below.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27'
+          check-latest: true
+          cache-dependency-path: '*/go.sum'
+
+      - name: Set up Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          # renovate: datasource=github-releases depName=anchore/syft
+          syft-version: v1.57.2
+
       # The image is catalogued once. The vulnerability report, the SPDX
       # copy and the gate below are all derived from this one CycloneDX
       # SBOM, so what a finding was matched against is the file that is
@@ -817,11 +832,23 @@ jobs:
       # win and the properties of both are kept. An image whose final
       # stage is a go-mxl image requires both fragments by name, so
       # losing one fails the step.
+      #
+      # Trivy takes only path and version of a Go module from a binary,
+      # so the licences come from the module sources: every module is
+      # downloaded the way the Dockerfiles build it, with GOWORK=off, and
+      # Syft reads the licence files in the module cache. They are added
+      # only to golang components Trivy listed without a licence, matched
+      # by purl without qualifiers, and only as SPDX ids or expressions,
+      # so no component, version or reference the gate matches against
+      # changes. The standard library belongs to no module; its licence
+      # is the Go distribution's, BSD-3-Clause.
       - name: Generate SBOM and vulnerability report
         env:
           REF: local/${{ matrix.image.name }}
           DOCKERFILE: ${{ matrix.image.dockerfile }}
           TITLE: ${{ matrix.image.name }} ${{ matrix.runner.platform }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          SYFT_GOLANG_SEARCH_LOCAL_MOD_CACHE_LICENSES: 'true'
         run: |
           set -euo pipefail
           trivy image --quiet --format cyclonedx --output sbom.trivy.json "$REF"
@@ -847,11 +874,26 @@ jobs:
               done
               ;;
           esac
+          for mod in $(git ls-files go.mod '*/go.mod'); do
+            (cd "$(dirname "$mod")" && GOWORK=off go mod download)
+          done
+          "$SYFT" scan dir:. --quiet --override-default-catalogers go-module-file-cataloger \
+            --output cyclonedx-json=sbom.licenses.json
+
           mapfile -t frags < <(sed 's|^|fragments/|' fragments.txt)
           jq -s '.[0].components = ([.[].components // [] | .[]] | group_by(.["bom-ref"] // tojson)
               | map(reduce .[] as $c ({}; . + $c + {properties: ((.properties // []) + ($c.properties // []) | unique)})
                 | if .properties == [] then del(.properties) else . end)) | .[0]' \
-            sbom.trivy.json "${frags[@]}" > sbom.cdx.json
+            sbom.trivy.json "${frags[@]}" |
+          jq --slurpfile src sbom.licenses.json '
+            (reduce ($src[0].components[] | select(.purl)) as $c ({};
+                .[$c.purl | sub("[?#].*"; "")] += [$c.licenses[]? | select(.license.id or .expression)])
+              | map_values(unique)) as $lic
+            | .components |= map((.purl // "" | sub("[?#].*"; "")) as $p
+                | if ($p | startswith("pkg:golang/")) and (.licenses // []) == [] then
+                    (if ($p | startswith("pkg:golang/stdlib@")) then [{license: {id: "BSD-3-Clause"}}] else $lic[$p] end) as $l
+                    | if ($l // []) != [] then .licenses = $l else . end
+                  else . end)' > sbom.cdx.json
 
           trivy sbom --quiet --format spdx-json --output sbom.spdx.json sbom.cdx.json
           trivy sbom --quiet --format json --output report.json sbom.cdx.json
