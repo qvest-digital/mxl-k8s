@@ -50,10 +50,23 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # An installation token of the DMF Access GitHub App, valid for this
+      # run and this repository only. Issues write covers the labels
+      # release-please puts on its pull request.
+      - name: Get app token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.DMF_ACCESS_CLIENT_ID }}
+          private-key: ${{ secrets.DMF_ACCESS_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
       - id: rp
         uses: googleapis/release-please-action@v5
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
           config-file: .github/release-please-config.json
           manifest-file: .github/release-please-manifest.json
 

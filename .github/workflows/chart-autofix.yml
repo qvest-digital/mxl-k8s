@@ -53,20 +53,27 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       startsWith(github.head_ref, 'renovate/')
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
+      # An installation token of the DMF Access GitHub App, valid for this
+      # run and this repository only, with contents write for the push
+      # below. A push made with the default GITHUB_TOKEN does not start
+      # downstream workflow runs, which would leave chart.yml's drift
+      # check stuck on the pre-fix commit.
+      - name: Get app token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.DMF_ACCESS_CLIENT_ID }}
+          private-key: ${{ secrets.DMF_ACCESS_PRIVATE_KEY }}
+          permission-contents: write
+
       - uses: actions/checkout@v7
         with:
           # Check out the PR head branch (not the merge ref) so the
-          # regenerated commit lands on the Renovate branch. A PAT is
-          # required because a push made with the default GITHUB_TOKEN
-          # does not start downstream workflow runs, which would leave
-          # chart.yml's drift check stuck on the pre-fix commit. Reuses
-          # RELEASE_PLEASE_TOKEN; a dedicated least-privilege token can
-          # be swapped in without touching the rest of this workflow.
+          # regenerated commit lands on the Renovate branch, with the app
+          # token persisted for the push.
           ref: ${{ github.head_ref }}
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          token: ${{ steps.token.outputs.token }}
 
       - uses: actions/setup-go@v7
         with:
