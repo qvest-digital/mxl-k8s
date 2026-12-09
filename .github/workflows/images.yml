@@ -838,9 +838,10 @@ jobs:
       # downloaded the way the Dockerfiles build it, with GOWORK=off, and
       # Syft reads the licence files in the module cache. They are added
       # only to golang components Trivy listed without a licence, matched
-      # by purl without qualifiers, and only as SPDX ids or expressions,
-      # so no component, version or reference the gate matches against
-      # changes. The standard library belongs to no module; its licence
+      # by purl without qualifiers and ignoring case, since Trivy writes
+      # golang purls in lower case and Syft keeps the module path's. Only
+      # SPDX ids and expressions are taken, and no component, version or
+      # reference the gate matches against changes. The standard library belongs to no module; its licence
       # is the Go distribution's, BSD-3-Clause.
       - name: Generate SBOM and vulnerability report
         env:
@@ -887,9 +888,9 @@ jobs:
             sbom.trivy.json "${frags[@]}" |
           jq --slurpfile src sbom.licenses.json '
             (reduce ($src[0].components[] | select(.purl)) as $c ({};
-                .[$c.purl | sub("[?#].*"; "")] += [$c.licenses[]? | select(.license.id or .expression)])
+                .[$c.purl | sub("[?#].*"; "") | ascii_downcase] += [$c.licenses[]? | select(.license.id or .expression)])
               | map_values(unique)) as $lic
-            | .components |= map((.purl // "" | sub("[?#].*"; "")) as $p
+            | .components |= map((.purl // "" | sub("[?#].*"; "") | ascii_downcase) as $p
                 | if ($p | startswith("pkg:golang/")) and (.licenses // []) == [] then
                     (if ($p | startswith("pkg:golang/stdlib@")) then [{license: {id: "BSD-3-Clause"}}] else $lic[$p] end) as $l
                     | if ($l // []) != [] then .licenses = $l else . end
