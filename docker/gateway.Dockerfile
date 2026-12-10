@@ -9,9 +9,11 @@ ARG GO_MXL_TAG=1.1.0-rc.15
 
 FROM ghcr.io/qvest-digital/go-mxl-builder:${GO_MXL_TAG} AS builder
 WORKDIR /workspace
+# The api module carries the repository's LICENSE.
+COPY LICENSE ./
 COPY api/ api/
 COPY gateway/ gateway/
-COPY hack/build-libmxl-monitoring.sh hack/
+COPY hack/build-libmxl-monitoring.sh hack/save-go-licenses.sh hack/
 WORKDIR /workspace/gateway
 ENV GOWORK=off
 # libmxl-monitoring's static libraries are built from the module
@@ -19,7 +21,8 @@ ENV GOWORK=off
 RUN git config --global --add safe.directory '*' && \
     go mod download && \
     ../hack/build-libmxl-monitoring.sh /opt/libmxl-monitoring && \
-    CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L/opt/libmxl-monitoring" go build -trimpath -ldflags="-s -w" -o /out/mxl-fabrics-gateway ./cmd/mxl-fabrics-gateway
+    CGO_LDFLAGS="${CGO_LDFLAGS:+$CGO_LDFLAGS }-L/opt/libmxl-monitoring" go build -trimpath -ldflags="-s -w" -o /out/mxl-fabrics-gateway ./cmd/mxl-fabrics-gateway && \
+    ../hack/save-go-licenses.sh /out/licenses /out/mxl-fabrics-gateway
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
 # Changes daily so the package layer below picks up distribution security
@@ -52,6 +55,7 @@ COPY --from=builder /out/mxl-fabrics-gateway /usr/local/bin/mxl-fabrics-gateway
 # (BSD-2-Clause) it is built with.
 COPY --from=builder /opt/libmxl-monitoring/LICENSE /usr/share/licenses/libmxl-monitoring/LICENSE
 COPY --from=builder /opt/libmxl-monitoring/LICENSE.picojson /usr/share/licenses/picojson/LICENSE
+COPY --from=builder /out/licenses/ /usr/share/licenses/go/
 # The runtime preempts a long-running goroutine by sending its thread
 # SIGURG. The gateway's long-running goroutines sit in blocking libfabric
 # reads, where the signal cuts epoll_wait short with EINTR and libfabric

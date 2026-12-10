@@ -20,15 +20,19 @@ RUN make
 FROM docker.io/library/golang:${GO_VERSION}-bookworm AS builder
 
 WORKDIR /workspace
+# The api module carries the repository's LICENSE.
+COPY LICENSE ./
 COPY api/ api/
 COPY agent/ agent/
+COPY hack/save-go-licenses.sh hack/
 
 WORKDIR /workspace/agent
 ENV GOWORK=off
 ENV CGO_ENABLED=0
 ENV GOOS=linux
 RUN go mod download && \
-    go build -trimpath -ldflags="-s -w" -o /out/mxl-domain-agent ./cmd/mxl-domain-agent
+    go build -trimpath -ldflags="-s -w" -o /out/mxl-domain-agent ./cmd/mxl-domain-agent && \
+    ../hack/save-go-licenses.sh /out/licenses /out/mxl-domain-agent
 
 # Runtime stage. Runs as root because:
 #  - fanotify_init in FAN_CLASS_NOTIF mode needs CAP_SYS_ADMIN;
@@ -40,5 +44,6 @@ RUN go mod download && \
 # alongside running as root.
 FROM gcr.io/distroless/static-debian12:latest
 COPY --from=builder /out/mxl-domain-agent /usr/local/bin/mxl-domain-agent
+COPY --from=builder /out/licenses/ /usr/share/licenses/go/
 COPY --from=shim-builder /src/libmxl-intent.so /opt/mxl-intent/libmxl-intent.so
 ENTRYPOINT ["/usr/local/bin/mxl-domain-agent"]

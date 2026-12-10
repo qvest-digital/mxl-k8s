@@ -10,13 +10,17 @@ ARG GO_MXL_TAG=1.1.0-rc.15
 
 FROM ghcr.io/qvest-digital/go-mxl-builder:${GO_MXL_TAG} AS builder
 WORKDIR /workspace
+# The api module carries the repository's LICENSE.
+COPY LICENSE ./
 COPY api/ api/
 COPY exporter/ exporter/
+COPY hack/save-go-licenses.sh hack/
 WORKDIR /workspace/exporter
 ENV GOWORK=off
 RUN git config --global --add safe.directory '*' && \
     go mod download && \
-    go build -trimpath -ldflags="-s -w" -o /out/mxl-flow-exporter ./cmd/mxl-flow-exporter
+    go build -trimpath -ldflags="-s -w" -o /out/mxl-flow-exporter ./cmd/mxl-flow-exporter && \
+    ../hack/save-go-licenses.sh /out/licenses /out/mxl-flow-exporter
 
 FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
 # Changes daily so the package layer below picks up distribution security
@@ -45,4 +49,5 @@ RUN apt-get update && \
     check login.defs "${SHADOW_MIN}" && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/mxl-flow-exporter /usr/local/bin/mxl-flow-exporter
+COPY --from=builder /out/licenses/ /usr/share/licenses/go/
 ENTRYPOINT ["/usr/local/bin/mxl-flow-exporter"]
