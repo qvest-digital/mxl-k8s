@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.64](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.63...v1.1.0-rc.64) (2026-12-10)
+
+
+### Dependencies
+
+* **image:** upgrade glibc, openssl and shadow in the runtime images ([#498](https://github.com/qvest-digital/mxl-k8s/issues/498)) ([3a93d0e](https://github.com/qvest-digital/mxl-k8s/commit/3a93d0ee3feb5a6c001ef7c7b8408fd4f6e24048))
+
 ## [1.1.0-rc.63](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.62...v1.1.0-rc.63) (2026-12-03)
 
 
