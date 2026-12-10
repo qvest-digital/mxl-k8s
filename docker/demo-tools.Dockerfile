@@ -27,8 +27,27 @@ FROM ghcr.io/qvest-digital/go-mxl-runtime:${GO_MXL_TAG}
 # Changes daily so the package layer below picks up distribution security
 # fixes.
 ARG PKG_REFRESH
+# Each check fails the build below the version that fixes a published
+# CVE in that package.
+ARG ZSTD_MIN=1.5.7+dfsg-1+deb13u1
+ARG OPENSSL_MIN=3.5.10-1~deb13u1
+ARG LIBC_MIN=2.41-12+deb13u6
+ARG SHADOW_MIN=1:4.17.4-2+deb13u1
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends --only-upgrade libzstd1 && \
+    apt-get install -y --no-install-recommends --only-upgrade libzstd1 \
+        openssl libssl3t64 openssl-provider-legacy libc6 libc-bin \
+        passwd login.defs && \
+    check() { v=$(dpkg-query -W -f='${Version}' "$1") && \
+        { dpkg --compare-versions "$v" ge "$2" || \
+          { echo "$1 $v is below $2" >&2; exit 1; }; }; } && \
+    check libzstd1 "${ZSTD_MIN}" && \
+    check openssl "${OPENSSL_MIN}" && \
+    check libssl3t64 "${OPENSSL_MIN}" && \
+    check openssl-provider-legacy "${OPENSSL_MIN}" && \
+    check libc6 "${LIBC_MIN}" && \
+    check libc-bin "${LIBC_MIN}" && \
+    check passwd "${SHADOW_MIN}" && \
+    check login.defs "${SHADOW_MIN}" && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=builder /out/write-grain   /usr/local/bin/write-grain
 COPY --from=builder /out/read-grain    /usr/local/bin/read-grain
