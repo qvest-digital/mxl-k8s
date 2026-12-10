@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.65](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.64...v1.1.0-rc.65) (2026-12-10)
+
+
+### Build System
+
+* ship license texts of compiled Go modules ([#497](https://github.com/qvest-digital/mxl-k8s/issues/497)) ([488880b](https://github.com/qvest-digital/mxl-k8s/commit/488880be9b4f984f6f1d2db80cc7ca4bf397c4c0))
+
 ## [1.1.0-rc.64](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.63...v1.1.0-rc.64) (2026-12-10)
 
 
