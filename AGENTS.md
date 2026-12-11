@@ -1,4 +1,4 @@
-# Contributor notes (Claude and humans)
+# Contributor notes
 
 Rules for working in this repository. Read them before opening a PR or
 running an automated assistant against this tree.
@@ -20,19 +20,10 @@ not to be polite about it.
 
 Worktrees ALWAYS live under `<repo>/.claude/worktrees/`. Not
 next to the repo, not in `/tmp`, not anywhere else -- that path
-is the project's established convention and the location the
-harness manages.
+is the project's established convention.
 
-The preferred path is to delegate the mutation to a sub-agent
-with `isolation: "worktree"` on the Agent call. The harness
-then creates `<repo>/.claude/worktrees/agent-<id>/` automatically
-with a unique id, so two concurrent sub-agents never share a
-path. Do not assume a worktree from earlier in the session is
-still mounted.
-
-For a manual worktree (no sub-agent), pick a short random tag
-so two sessions on the same topic never collide, and place the
-worktree under `.claude/worktrees/`:
+Pick a short random tag so two sessions on the same topic never
+collide, and place the worktree under `.claude/worktrees/`:
 
 ```sh
 git fetch origin
@@ -175,20 +166,15 @@ git branch -D <topic>
 git fetch --prune origin
 ```
 
-`git worktree remove` is rarely needed when sub-agents manage the
-worktree: the harness cleans up its own `agent-<id>` directories.
-The teardown block above is for the manual `git worktree add`
-case.
-
 ## Commits
 
 - Use Conventional Commits with a scope matching the module being
-  changed: `feat(api): …`, `fix(agent): …`, `docs(operator): …`. Cross-
+  changed: `feat(api): ...`, `fix(agent): ...`, `docs(operator): ...`. Cross-
   cutting changes use the broader `chore:`/`ci:`/`build:` types without
   a scope.
-- Breaking changes get `!` (`feat(api)!: …`) or a `BREAKING CHANGE:`
+- Breaking changes get `!` (`feat(api)!: ...`) or a `BREAKING CHANGE:`
   footer.
-- Subject line ≤ 72 chars, imperative mood ("add", "fix", not "added",
+- Subject line <= 72 chars, imperative mood ("add", "fix", not "added",
   "fixes"). Body wraps at 72.
 - Prefer small, focused commits. They survive in the squashed body as
   the record of how the change was built; the release tooling reads
@@ -204,7 +190,7 @@ the work that produced it. The same rules apply to PR descriptions.
 - Stay scoped to this repository and this change. No speculation
   about upstream, downstream, future work, or follow-ups. If
   something was deliberately left out of the diff, name it and the
-  reason — only when that omission matters for understanding the
+  reason -- only when that omission matters for understanding the
   present change.
 - Reference another repository or project only when its state is
   the direct reason for the change (a dependency bump, a vendored
@@ -212,8 +198,8 @@ the work that produced it. The same rules apply to PR descriptions.
   reviewers, gratitude, or cross-linking belongs in the PR thread
   or an issue, not the commit.
 - Write declarative facts. No personal pronouns ("I", "we", "you").
-  Don't address a reader: no "note that…", "as you can see…", "we
-  decided to…", "this should help…".
+  Don't address a reader: no "note that...", "as you can see...", "we
+  decided to...", "this should help...".
 - Don't narrate. No history of what was tried first, what failed,
   or what alternatives were considered.
 - No filler verbs without specifics. "Clean up", "improve",
@@ -222,7 +208,7 @@ the work that produced it. The same rules apply to PR descriptions.
 - No checklists, "Summary" / "Test plan" sections, marketing
   phrasing, or emojis. Those belong in the PR description if
   anywhere.
-- No tool-authored `Co-Authored-By:` trailers — the message
+- No tool-authored `Co-Authored-By:` trailers -- the message
   describes the change, not the process that produced it.
 - Cross-reference an issue or PR only when its content is itself
   the reason for the change (`closes #N` where the issue is the
