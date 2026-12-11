@@ -26,7 +26,7 @@ jobs:
   # filters here are part of each module's "what depends on me"
   # contract: if a module starts importing a sibling, that sibling
   # must be added to the importing module's filter list so the test
-  # job re-runs when the dependency changes. See CLAUDE.md.
+  # job re-runs when the dependency changes. See AGENTS.md.
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 2

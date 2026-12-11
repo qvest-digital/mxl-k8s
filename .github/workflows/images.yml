@@ -46,7 +46,7 @@ concurrency:
 jobs:
   # Per-image filter for PR / push-to-main events. Each filter lists
   # every input that the image's docker build context actually
-  # depends on. See CLAUDE.md for the contract: when a Dockerfile
+  # depends on. See AGENTS.md for the contract: when a Dockerfile
   # starts COPYing a new sibling module, that module must be added
   # here so the image rebuilds on the dependency's changes.
   changes:

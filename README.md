@@ -227,7 +227,7 @@ media function (container, libmxl link, capabilities) and how to
 integrate it as a producer or consumer.
 [`docs/BUILD.md`](docs/BUILD.md) covers local-build prerequisites
 and the cgo lane for `gateway`.
-[`CLAUDE.md`](CLAUDE.md) carries the contributor rules.
+[`AGENTS.md`](AGENTS.md) carries the contributor rules.
 
 [mxl]: https://github.com/dmf-mxl/mxl
 [go-mxl]: https://github.com/qvest-digital/go-mxl
