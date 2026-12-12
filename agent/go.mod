@@ -6,11 +6,11 @@ require (
 	github.com/qvest-digital/mxl-k8s/api v1.1.0-rc.62 // x-release-please-version
 	github.com/stretchr/testify v1.12.1
 	go.uber.org/goleak v1.3.0
-	golang.org/x/sys v0.50.0
-	k8s.io/api v0.37.2
-	k8s.io/apimachinery v0.37.2
-	k8s.io/client-go v0.37.2
-	sigs.k8s.io/controller-runtime v0.25.2
+	golang.org/x/sys v0.51.0
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.37.4
+	sigs.k8s.io/controller-runtime v0.25.3
 )
 
 require (
@@ -75,8 +75,8 @@ require (
 )
 
 require (
-	github.com/container-storage-interface/spec v1.13.0
-	google.golang.org/grpc v1.85.0
+	github.com/container-storage-interface/spec v1.14.0
+	google.golang.org/grpc v1.85.1
 )
 
 require (
