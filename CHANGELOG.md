@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0-rc.66](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.65...v1.1.0-rc.66) (2026-12-13)
+
+
+### Features
+
+* **exporter:** report a flow's data file inode ([8756322](https://github.com/qvest-digital/mxl-k8s/commit/8756322f42e2430c59aa40dd842c109097cb8ae3))
+
+
+### Bug Fixes
+
+* **exporter:** reopen a flow reader whose data file was recreated ([8756322](https://github.com/qvest-digital/mxl-k8s/commit/8756322f42e2430c59aa40dd842c109097cb8ae3))
+
 ## [1.1.0-rc.65](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.64...v1.1.0-rc.65) (2026-12-10)
 
 
