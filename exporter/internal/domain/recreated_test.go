@@ -45,6 +45,8 @@ func TestScanFollowsAFlowCreatedAgainBetweenTwoScans(t *testing.T) {
 	require.Len(t, obs, 1)
 	require.True(t, obs[0].HaveInfo)
 	require.Equal(t, first, obs[0].Info.Runtime.HeadIndex)
+	before := obs[0].Inode
+	require.NotZero(t, before)
 
 	// The last writer's release deletes the flow, and a new writer
 	// creates it again; no scan runs in between.
@@ -63,6 +65,9 @@ func TestScanFollowsAFlowCreatedAgainBetweenTwoScans(t *testing.T) {
 	require.True(t, obs[0].HaveInfo)
 	require.Equal(t, next, obs[0].Info.Runtime.HeadIndex,
 		"the head must be the new writer's, not the deleted flow's last one")
+	require.NotZero(t, obs[0].Inode)
+	require.NotEqual(t, before, obs[0].Inode,
+		"a flow created again has a new data file, which is how a reader of the series tells it was removed")
 }
 
 func TestScanKeepsTheReaderOfAFlowThatStays(t *testing.T) {
@@ -96,5 +101,7 @@ func TestScanKeepsTheReaderOfAFlowThatStays(t *testing.T) {
 	same := d.flows[activeTestFlowID].reader == reader
 	d.mu.Unlock()
 	require.True(t, same, "a flow whose data file did not change keeps its reader")
-	require.Equal(t, first+1, d.Observe()[0].Info.Runtime.HeadIndex)
+	obs := d.Observe()
+	require.Equal(t, first+1, obs[0].Info.Runtime.HeadIndex)
+	require.Equal(t, ino, obs[0].Inode, "a flow that stays keeps its data file")
 }

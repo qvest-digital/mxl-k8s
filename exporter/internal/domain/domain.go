@@ -66,6 +66,12 @@ type Observation struct {
 	// Def is the parsed flow_def.json, nil when it could not be read
 	// or parsed.
 	Def *FlowDef
+
+	// Inode is the inode of the flow's data file that Info was read
+	// from, 0 when unknown. It changes when the flow is deleted and
+	// created again under the same id, and stays when a writer opens
+	// the flow it finds.
+	Inode uint64
 }
 
 // FSStat describes the filesystem backing a domain.
@@ -331,6 +337,7 @@ func (d *Domain) Observe() []Observation {
 			if info, err := e.reader.Info(); err == nil {
 				obs.HaveInfo = true
 				obs.Info = info
+				obs.Inode = e.ino
 
 				format := info.Config.Common.Format
 				rate := info.Config.Common.GrainRate
