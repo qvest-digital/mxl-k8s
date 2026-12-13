@@ -55,3 +55,21 @@ mxl_domain_num_flows{domain="/run/mxl/domains/studio"} 1
 	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want),
 		"mxl_flow_present", "mxl_domain_num_flows"))
 }
+
+// The data file's inode is reported once the flow's header is read, and
+// a flow whose inode is unknown has no such series rather than a 0.
+func TestFlowCollectorReportsTheDataInode(t *testing.T) {
+	dom := fakeDomain{path: "/run/mxl/domain", obs: []domain.Observation{
+		{ID: flowA, Present: true, HaveInfo: true, Inode: 4711},
+		{ID: flowB, Present: true, HaveInfo: true},
+	}}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(NewFlowCollector(func() []Source { return []Source{dom} }))
+
+	want := `
+# HELP mxl_flow_data_inode Inode of the flow's data file the other series are read from. It changes when the flow is deleted and created again under the same id.
+# TYPE mxl_flow_data_inode gauge
+mxl_flow_data_inode{domain="/run/mxl/domain",flow_id="` + flowA + `"} 4711
+`
+	require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(want), "mxl_flow_data_inode"))
+}

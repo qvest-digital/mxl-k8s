@@ -48,6 +48,9 @@ var (
 
 	descHeadIndex = prometheus.NewDesc("mxl_flow_head_index_grains",
 		"Current head index of the flow, in grains.", flowLabels, nil)
+	descDataInode = prometheus.NewDesc("mxl_flow_data_inode",
+		"Inode of the flow's data file the other series are read from. It changes when the flow is deleted and created again under the same id.",
+		flowLabels, nil)
 	descLastRead = prometheus.NewDesc("mxl_flow_last_read_time_ns",
 		"MXL clock timestamp of the last read, in nanoseconds.", flowLabels, nil)
 	descLastWrite = prometheus.NewDesc("mxl_flow_last_write_time_ns",
@@ -99,7 +102,7 @@ func NewFlowCollector(list func() []Source) *FlowCollector {
 func (c *FlowCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		descMetadata, descPresent, descActive,
-		descHeadIndex, descLastRead, descLastWrite, descWriteAge, descLatency,
+		descHeadIndex, descDataInode, descLastRead, descLastWrite, descWriteAge, descLatency,
 		descRateNum, descRateDen, descCommitBatch, descSyncBatch,
 		descSliceSize, descRingGrains, descChannels, descRingSamples,
 	} {
@@ -154,6 +157,9 @@ func (c *FlowCollector) collectFlow(ch chan<- prometheus.Metric, dom string, obs
 	}
 
 	gauge(descHeadIndex, float64(rt.HeadIndex))
+	if obs.Inode != 0 {
+		gauge(descDataInode, float64(obs.Inode))
+	}
 	gauge(descLastRead, float64(rt.LastReadTime))
 	gauge(descLastWrite, float64(rt.LastWriteTime))
 	if obs.HaveWriteAge {

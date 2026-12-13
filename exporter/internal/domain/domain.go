@@ -66,6 +66,12 @@ type Observation struct {
 	// Def is the parsed flow_def.json, nil when it could not be read
 	// or parsed.
 	Def *FlowDef
+
+	// Inode is the inode of the flow's data file that Info was read
+	// from, 0 when unknown. It changes when the flow is deleted and
+	// created again under the same id, and stays when a writer opens
+	// the flow it finds.
+	Inode uint64
 }
 
 // FSStat describes the filesystem backing a domain.
@@ -80,6 +86,11 @@ type entry struct {
 	id     string
 	reader *mxl.Reader
 	def    *FlowDef
+	// ino is the inode of the flow's data file as listed when reader
+	// was opened. A flow deleted and created again under the same id
+	// between two scans has a new data file, which reader does not
+	// map.
+	ino uint64
 
 	removedAt   time.Time
 	sizeBytes   uint64
@@ -132,7 +143,7 @@ func (d *Domain) Close() error {
 // whose lifetime has expired. It also refreshes the cached on-disk
 // size, which keeps the directory walk off the scrape path.
 func (d *Domain) Scan() error {
-	ids, sizes, err := d.listFlows()
+	ids, sizes, inodes, err := d.listFlows()
 	if err != nil {
 		return err
 	}
@@ -154,6 +165,21 @@ func (d *Domain) Scan() error {
 		}
 		e.removedAt = time.Time{}
 		e.sizeBytes = sizes[id]
+		if e.reader != nil && inodes[id] != 0 && inodes[id] != e.ino {
+			// The flow was deleted and created again since the last
+			// scan. The reader maps the deleted data file, whose head
+			// no writer moves any more. libmxl keeps the data file's
+			// inode in the flow state to detect this (qvest-digital/
+			// mxl@121615e3 lib/internal/include/mxl-internal/
+			// FlowState.hpp:18-23), but only its grain reads compare
+			// it (PosixDiscreteFlowReader.cpp:101, 244-255), not the
+			// flow info read here (:75).
+			e.close()
+			e.def = nil
+		}
+		if e.reader == nil {
+			e.ino = inodes[id]
+		}
 		d.openReader(e)
 	}
 
@@ -311,6 +337,7 @@ func (d *Domain) Observe() []Observation {
 			if info, err := e.reader.Info(); err == nil {
 				obs.HaveInfo = true
 				obs.Info = info
+				obs.Inode = e.ino
 
 				format := info.Config.Common.Format
 				rate := info.Config.Common.GrainRate
@@ -350,20 +377,22 @@ func (d *Domain) SizeBytes() uint64 {
 	return d.sizeBytes
 }
 
-// listFlows returns the flow ids present in the domain and the on-disk
-// size of each.
-func (d *Domain) listFlows() (map[string]struct{}, map[string]uint64, error) {
+// listFlows returns the flow ids present in the domain, the on-disk
+// size of each and the inode of each one's data file, 0 when it could
+// not be read.
+func (d *Domain) listFlows() (map[string]struct{}, map[string]uint64, map[string]uint64, error) {
 	dir, err := os.Open(d.path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read domain %q: %w", d.path, err)
+		return nil, nil, nil, fmt.Errorf("read domain %q: %w", d.path, err)
 	}
 	defer dir.Close()
 	dirents, err := dir.ReadDir(-1)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read domain %q: %w", d.path, err)
+		return nil, nil, nil, fmt.Errorf("read domain %q: %w", d.path, err)
 	}
 	ids := map[string]struct{}{}
 	sizes := map[string]uint64{}
+	inodes := map[string]uint64{}
 	for _, de := range dirents {
 		if !de.IsDir() || !strings.HasSuffix(de.Name(), flowDirSuffix) {
 			continue
@@ -376,8 +405,30 @@ func (d *Domain) listFlows() (map[string]struct{}, map[string]uint64, error) {
 		}
 		ids[id] = struct{}{}
 		sizes[id] = dirSize(dir, de.Name())
+		inodes[id] = dataInode(dir, de.Name())
 	}
-	return ids, sizes, nil
+	return ids, sizes, inodes, nil
+}
+
+// flowDataFile is the name of a flow's data file in its directory,
+// libmxl's FLOW_DATA_FILE_NAME (qvest-digital/mxl@121615e3
+// lib/internal/include/mxl-internal/PathUtils.hpp:16).
+const flowDataFile = "data"
+
+// dataInode returns the inode of the data file in the flow directory
+// name in parent, or 0 when it cannot be read. Like dirSize it looks
+// name up once and the file in the directory opened.
+func dataInode(parent *os.File, name string) uint64 {
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return 0
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if unix.Fstatat(fd, flowDataFile, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return 0
+	}
+	return st.Ino
 }
 
 // dirSize sums the apparent size of every regular file in the directory
