@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.67](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.66...v1.1.0-rc.67) (2026-12-16)
+
+
+### Dependencies
+
+* **go-mxl:** update go-mxl to v1.1.0-rc.21 ([#505](https://github.com/qvest-digital/mxl-k8s/issues/505)) ([cc38ce8](https://github.com/qvest-digital/mxl-k8s/commit/cc38ce89b827a6bbb6ff2f4a9c95f23eb983d80b))
+
 ## [1.1.0-rc.66](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.65...v1.1.0-rc.66) (2026-12-13)
 
 
