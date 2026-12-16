@@ -40,9 +40,13 @@ rules:
     resources: [leases]
     verbs: [get, list, watch]
   # Reaping a finalizer left behind by a gateway whose node was
-  # removed requires confirming the node is actually gone.
+  # removed requires confirming the node is actually gone, and the
+  # node owns the gateway's MxlNodeCapabilities.
   - apiGroups: [""]
     resources: [nodes]
+    verbs: [get]
+  - apiGroups: [mxl.qvest-digital.com]
+    resources: [mxlnodes]
     verbs: [get]
   - apiGroups: [""]
     resources: [events]

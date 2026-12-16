@@ -39,9 +39,13 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
-  # A domain's nodeSelector is matched against the agent's own node.
+  # A domain's nodeSelector is matched against the labels of the
+  # agent's own MxlNode, or of its Node until the MxlNode exists.
   - apiGroups: [""]
     resources: [nodes]
+    verbs: [get]
+  - apiGroups: [mxl.qvest-digital.com]
+    resources: [mxlnodes]
     verbs: [get]
   - apiGroups: [""]
     resources: [events]
