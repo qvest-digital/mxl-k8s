@@ -14,11 +14,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/qvest-digital/go-mxl/fabrics"
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 	"github.com/qvest-digital/mxl-k8s/gateway/internal/fabric"
 	"github.com/qvest-digital/mxl-k8s/gateway/internal/ports"
@@ -98,9 +98,9 @@ type Publisher struct {
 	// observes nothing.
 	HostDeviceObserver HostDeviceObserver
 
-	// APIReader reads the owner Node. A cached read would need list
-	// and watch on nodes, which the gateway's ClusterRole does not
-	// grant.
+	// APIReader reads the owner MxlNode or Node. A cached read would
+	// need list and watch on them, which the gateway's ClusterRole does
+	// not grant.
 	APIReader client.Reader
 
 	// ProbePeriod is the shortest interval between two enumerations.
@@ -158,7 +158,7 @@ func (p *Publisher) Published() (Published, bool) {
 func (p *Publisher) Name() string { return p.NodeName }
 
 // EnsureExists creates the MxlNodeCapabilities resource if it isn't
-// present, owned by the Node it describes. Status is left to be
+// present, owned by the node it describes. Status is left to be
 // populated by Refresh.
 //
 // The owner reference is the only thing that deletes one: nothing
@@ -191,24 +191,14 @@ func (p *Publisher) EnsureExists(ctx context.Context) error {
 	return nil
 }
 
-// nodeOwnerRef builds the owner reference to this gateway's Node. The
-// UID comes from the live object because garbage collection treats a
-// reference whose UID does not match as dangling and deletes the
-// dependent at once.
+// nodeOwnerRef builds the owner reference to this gateway's MxlNode,
+// or to its Node while the operator has not written the MxlNode yet.
 func (p *Publisher) nodeOwnerRef(ctx context.Context) (metav1.OwnerReference, error) {
-	var node corev1.Node
-	if err := p.nodeReader().Get(ctx, types.NamespacedName{Name: p.NodeName}, &node); err != nil {
-		return metav1.OwnerReference{}, fmt.Errorf("get Node %q for owner reference: %w", p.NodeName, err)
+	ref, err := mxlnode.OwnerReference(ctx, p.nodeReader(), p.NodeName)
+	if err != nil {
+		return metav1.OwnerReference{}, fmt.Errorf("owner reference for MxlNodeCapabilities: %w", err)
 	}
-	return metav1.OwnerReference{
-		APIVersion: corev1.SchemeGroupVersion.String(),
-		Kind:       "Node",
-		Name:       node.Name,
-		UID:        node.UID,
-		// A gateway that cannot reach the API must not hold a node
-		// in Terminating.
-		BlockOwnerDeletion: ptr.To(false),
-	}, nil
+	return ref, nil
 }
 
 // nodeReader falls back to the cached client when no APIReader is
@@ -237,7 +227,7 @@ func (p *Publisher) adoptExisting(ctx context.Context, owner metav1.OwnerReferen
 	patch := client.MergeFrom(obj.DeepCopy())
 	obj.OwnerReferences = []metav1.OwnerReference{owner}
 	if err := p.Client.Patch(ctx, &obj, patch); err != nil {
-		return fmt.Errorf("adopt MxlNodeCapabilities onto Node %q: %w", p.NodeName, err)
+		return fmt.Errorf("adopt MxlNodeCapabilities onto node %q: %w", p.NodeName, err)
 	}
 	log.FromContext(ctx).Info("adopted MxlNodeCapabilities onto its node", "name", p.Name())
 	return nil

@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
@@ -21,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/qvest-digital/mxl-k8s/agent/internal/domainfs"
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
 
@@ -76,9 +76,9 @@ func NewFromDomainPath(c client.Client, node, domainPath string, stats Filesyste
 
 // Sync reconciles every MxlDomain once.
 func (p *Publisher) Sync(ctx context.Context) error {
-	var node corev1.Node
-	if err := p.Client.Get(ctx, types.NamespacedName{Name: p.NodeName}, &node); err != nil {
-		return fmt.Errorf("get node %s: %w", p.NodeName, err)
+	labels, err := mxlnode.Labels(ctx, p.Client, p.NodeName)
+	if err != nil {
+		return err
 	}
 	var list mxlv1alpha1.MxlDomainList
 	if err := p.Client.List(ctx, &list); err != nil {
@@ -90,7 +90,7 @@ func (p *Publisher) Sync(ctx context.Context) error {
 	claims := map[string][]string{}
 	for i := range list.Items {
 		d := &list.Items[i]
-		if d.Spec.ID == "" || !d.Spec.Selects(node.Labels) {
+		if d.Spec.ID == "" || !d.Spec.Selects(labels) {
 			continue
 		}
 		claims[d.Spec.Path()] = append(claims[d.Spec.Path()], d.Name)
@@ -104,7 +104,7 @@ func (p *Publisher) Sync(ctx context.Context) error {
 			// A leftover of the per-node shape; the operator removes it.
 			continue
 		}
-		if !d.Spec.Selects(node.Labels) {
+		if !d.Spec.Selects(labels) {
 			if d.Status.Node(p.NodeName) != nil {
 				errs = append(errs, p.dropEntry(ctx, d.Name))
 			}
