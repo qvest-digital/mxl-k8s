@@ -54,9 +54,13 @@ writer_node="$(node_of_pod "$WRITER_POD")"
 reader_node="$(node_of_pod "$READER_POD")"
 [ -n "$writer_node" ] && [ -n "$reader_node" ] || fail "demo pods have no node"
 
+# awk reads the whole list: exiting at the first match leaves kubectl
+# writing into a closed pipe, and pipefail turns its SIGPIPE death into
+# a silent exit of the case.
 mirror="$("${KUBECTL[@]}" get mxlflowmirrors -A -o \
   'jsonpath={range .items[*]}{.spec.flowID} {.spec.targetNode} {.metadata.namespace}/{.metadata.name}{"\n"}{end}' \
-  | awk -v f="$VIDEO_FLOW" -v n="$reader_node" '$1 == f && $2 == n { print $3; exit }')"
+  | awk -v f="$VIDEO_FLOW" -v n="$reader_node" '$1 == f && $2 == n && !seen++ { print $3 }')" \
+  || fail "listing MxlFlowMirrors failed"
 [ -n "$mirror" ] || fail "no MxlFlowMirror of ${VIDEO_FLOW} to ${reader_node}"
 echo "  mirror ${mirror}: ${writer_node} -> ${reader_node}"
 
