@@ -39,6 +39,8 @@ func TestReconcilers_RedundancySetsOnlyWithMxlfs(t *testing.T) {
 	assert.Contains(t, reconcilerNames(t, true), "MxlFlowRedundancySet")
 	assert.Contains(t, reconcilerNames(t, false), "MxlFlowMirror")
 	assert.Contains(t, reconcilerNames(t, false), "Placement")
+	// Every reader of nodes depends on it, with or without mxlfs.
+	assert.Contains(t, reconcilerNames(t, false), "MxlNode")
 }
 
 func TestRequireKind_NamesTheMissingCRD(t *testing.T) {

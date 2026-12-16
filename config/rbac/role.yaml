@@ -47,6 +47,7 @@ rules:
   - mxlflowmirrors/status
   - mxlflowredundancysets/status
   - mxlflows/status
+  - mxlnodes/status
   - mxlreceivers/status
   verbs:
   - get
@@ -85,6 +86,17 @@ rules:
   - mxlnodecapabilities/status
   verbs:
   - get
+- apiGroups:
+  - mxl.qvest-digital.com
+  resources:
+  - mxlnodes
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - mxl.qvest-digital.com
   resources:

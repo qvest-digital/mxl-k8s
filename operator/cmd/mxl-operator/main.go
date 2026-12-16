@@ -25,6 +25,7 @@ import (
 	"github.com/qvest-digital/mxl-k8s/operator/internal/leasegc"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/mirror"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/nodecaps"
+	"github.com/qvest-digital/mxl-k8s/operator/internal/nodesync"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/placement"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/receiver"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/redundancyset"
@@ -91,6 +92,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := requireKind(mgr.GetRESTMapper(), "MxlNode"); err != nil {
+		setupLog.Error(err, "the operator needs the MxlNode CRD")
+		os.Exit(1)
+	}
 	if mxlfs {
 		if err := requireKind(mgr.GetRESTMapper(), "MxlFlowRedundancySet"); err != nil {
 			setupLog.Error(err, "--mxlfs needs the redundancy set CRD")
@@ -140,6 +145,7 @@ type reconciler struct {
 // is among them only with mxlfs.
 func reconcilers(mgr ctrl.Manager, gcGrace time.Duration, mxlfs bool, setMirrorNS string, place placementFlags) []reconciler {
 	rs := []reconciler{
+		{"MxlNode", (&nodesync.Reconciler{Client: mgr.GetClient()}).SetupWithManager},
 		{"MxlDomain", (&domain.Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager},
 		{"MxlFlow", (&flow.Reconciler{
 			Client:      mgr.GetClient(),

@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
 
@@ -52,6 +53,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlflows,verbs=get;list;watch
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlflowmirrors,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 
 // Reconcile deletes one Lease if it can never be renewed again.
 //
@@ -153,13 +155,12 @@ func (r *Reconciler) collectHeartbeat(ctx context.Context, lease *coordinationv1
 // orphaned reports whether the Lease can no longer be renewed by
 // anything, and why.
 func (r *Reconciler) orphaned(ctx context.Context, flowID, nodeName string) (bool, string, error) {
-	var node corev1.Node
-	err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
+	gone, err := mxlnode.Gone(ctx, r.Client, nodeName)
 	switch {
-	case apierrors.IsNotFound(err):
-		return true, "holder node has left the cluster", nil
 	case err != nil:
-		return false, "", fmt.Errorf("look up node %s: %w", nodeName, err)
+		return false, "", err
+	case gone:
+		return true, "holder node has left the cluster", nil
 	}
 
 	var flow mxlv1alpha1.MxlFlow
@@ -202,6 +203,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		)).
 		Watches(
 			&corev1.Node{},
+			handler.EnqueueRequestsFromMapFunc(r.nodeToLeases),
+			builder.WithPredicates(deletedOnly()),
+		).
+		Watches(
+			&mxlv1alpha1.MxlNode{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToLeases),
 			builder.WithPredicates(deletedOnly()),
 		).

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	ctrlreconcile "sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	"github.com/qvest-digital/mxl-k8s/api/selection"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 	"github.com/qvest-digital/mxl-k8s/operator/internal/placement"
@@ -158,13 +159,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) existingNodes(ctx context.Context, nodes []string) ([]string, error) {
 	out := make([]string, 0, len(nodes))
 	for _, n := range nodes {
-		var node corev1.Node
-		err := r.Get(ctx, types.NamespacedName{Name: n}, &node)
+		gone, err := mxlnode.Gone(ctx, r.Client, n)
 		switch {
-		case apierrors.IsNotFound(err):
-			log.FromContext(ctx).Info("dropping a node that is gone from the redundancy set", "node", n)
 		case err != nil:
 			return nil, err
+		case gone:
+			log.FromContext(ctx).Info("dropping a node that is gone from the redundancy set", "node", n)
 		default:
 			out = append(out, n)
 		}
@@ -610,6 +610,7 @@ func (r *Reconciler) provider(ctx context.Context, source, target string) (mxlv1
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlflowredundancysets/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlflowmirrors,verbs=get;list;watch;create;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 
 // SetupWithManager registers the controller. A set waiting for a member
@@ -622,17 +623,25 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&mxlv1alpha1.MxlFlowRedundancySet{}).
 		Owns(&mxlv1alpha1.MxlFlowMirror{}).
 		Watches(&mxlv1alpha1.MxlFlow{}, handler.EnqueueRequestsFromMapFunc(r.setsOf)).
-		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrlreconcile.Request {
-			return r.setsOn(ctx, obj.GetName())
-		}), builder.WithPredicates(predicate.Funcs{
-			CreateFunc:  func(event.CreateEvent) bool { return false },
-			UpdateFunc:  func(event.UpdateEvent) bool { return false },
-			GenericFunc: func(event.GenericEvent) bool { return false },
-		})).
+		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(r.setsOfNode), builder.WithPredicates(deletedOnly)).
+		Watches(&mxlv1alpha1.MxlNode{}, handler.EnqueueRequestsFromMapFunc(r.setsOfNode), builder.WithPredicates(deletedOnly)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrlreconcile.Request {
 			return r.setsOn(ctx, obj.(*corev1.Pod).Spec.NodeName)
 		}), builder.WithPredicates(predicate.NewPredicateFuncs(r.isGatewayPod))).
 		Complete(r)
+}
+
+// deletedOnly passes only deletions: a node leaving is the one node
+// event that changes a set.
+var deletedOnly = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+}
+
+// setsOfNode maps a deleted Node or MxlNode to the sets that list it.
+func (r *Reconciler) setsOfNode(ctx context.Context, obj client.Object) []ctrlreconcile.Request {
+	return r.setsOn(ctx, obj.GetName())
 }
 
 // isGatewayPod reports whether obj is one of the gateway pods OutputReady
