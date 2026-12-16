@@ -438,4 +438,3 @@ kubectl delete crd \
   mxlnodecapabilities.mxl.qvest-digital.com \
   mxlreceivers.mxl.qvest-digital.com
 ```
-
