@@ -113,8 +113,9 @@ func TestTarget_FlusherBeatsTheLeaseNotTheStatus(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}).
 		WithObjects(withDescriptors(mirror)...).WithInterceptorFuncs(w.funcs()).Build()
+	ticks := make(chan time.Time)
 	r := &TargetReconciler{Client: c, Scheme: scheme, NodeName: "node-a",
-		FlushInterval: time.Millisecond, targets: map[types.NamespacedName]*targetEntry{}}
+		flushTicks: ticks, targets: map[types.NamespacedName]*targetEntry{}}
 
 	entry := &targetEntry{infoStr: "info-1"}
 	start := time.Now()
@@ -124,21 +125,24 @@ func TestTarget_FlusherBeatsTheLeaseNotTheStatus(t *testing.T) {
 	go r.runFlusher(ctx, done, key, entry)
 	defer func() { cancel(); <-done }()
 
-	require.Eventually(t, func() bool { s, h := w.counts(); return s == 1 && h == 1 },
-		time.Second, time.Millisecond, "the first observation goes to both")
+	stepFlusher(ticks)
+	s, h := w.counts()
+	require.Equal(t, 1, s, "the first observation goes to the status")
+	require.Equal(t, 1, h, "and to the heartbeat")
 
 	// Commit times a second apart, as a live flow's are, for two
-	// quanta.
+	// quanta, each one seen by the flusher. The second heartbeat is
+	// due at exactly one quantum; a flusher that missed that commit
+	// time would renew at a later one and leave the last commit inside
+	// its quantum.
 	for at := time.Second; at <= 2*statusQuantum; at += time.Second {
 		next := start.Add(at)
 		entry.lastCommitAt.Store(&next)
-		time.Sleep(3 * time.Millisecond)
+		stepFlusher(ticks)
 	}
-	require.Eventually(t, func() bool { _, h := w.counts(); return h == 3 },
-		time.Second, time.Millisecond, "one heartbeat per quantum of progress")
-	s, h := w.counts()
+	s, h = w.counts()
 	assert.Equal(t, 1, s, "progress alone does not write the mirror's status")
-	assert.Equal(t, 3, h)
+	assert.Equal(t, 3, h, "one heartbeat per quantum of progress")
 
 	lease := readHeartbeat(t, c, key, mxlv1alpha1.MirrorSideTarget)
 	require.NotNil(t, lease)
