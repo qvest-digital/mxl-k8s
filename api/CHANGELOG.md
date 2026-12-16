@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0-rc.63](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.62...api/v1.1.0-rc.63) (2026-12-16)
+
+
+### Dependencies
+
+* **go-mxl:** update go-mxl to v1.1.0-rc.22 ([697bf2a](https://github.com/qvest-digital/mxl-k8s/commit/697bf2a96530e1f7793620e167d9b379cef52e42))
+* **gomod:** update golang.org/x/net to v0.64.0 for CVE-2026-97044 ([697bf2a](https://github.com/qvest-digital/mxl-k8s/commit/697bf2a96530e1f7793620e167d9b379cef52e42))
+
 ## [1.1.0-rc.62](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.61...api/v1.1.0-rc.62) (2026-12-03)
 
 
