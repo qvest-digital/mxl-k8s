@@ -22,6 +22,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&MxlFlowMirror{}, &MxlFlowMirrorList{},
 		&MxlFlowMirrorTarget{}, &MxlFlowMirrorTargetList{},
 		&MxlReceiver{}, &MxlReceiverList{},
+		&MxlNode{}, &MxlNodeList{},
 		&MxlNodeCapabilities{}, &MxlNodeCapabilitiesList{},
 		&MxlFlowRedundancySet{}, &MxlFlowRedundancySetList{},
 	)

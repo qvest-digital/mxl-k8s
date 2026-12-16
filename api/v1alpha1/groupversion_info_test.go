@@ -25,6 +25,7 @@ var expectedKinds = map[string]struct {
 	"MxlFlowMirror":        {&MxlFlowMirror{}, &MxlFlowMirrorList{}},
 	"MxlFlowMirrorTarget":  {&MxlFlowMirrorTarget{}, &MxlFlowMirrorTargetList{}},
 	"MxlReceiver":          {&MxlReceiver{}, &MxlReceiverList{}},
+	"MxlNode":              {&MxlNode{}, &MxlNodeList{}},
 	"MxlNodeCapabilities":  {&MxlNodeCapabilities{}, &MxlNodeCapabilitiesList{}},
 	"MxlFlowRedundancySet": {&MxlFlowRedundancySet{}, &MxlFlowRedundancySetList{}},
 }

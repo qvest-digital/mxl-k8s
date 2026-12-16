@@ -8,3 +8,4 @@ resources:
   - mxl.qvest-digital.com_mxlflowmirrortargets.yaml
   - mxl.qvest-digital.com_mxlreceivers.yaml
   - mxl.qvest-digital.com_mxlnodecapabilities.yaml
+  - mxl.qvest-digital.com_mxlnodes.yaml
