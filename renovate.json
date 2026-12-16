@@ -6,6 +6,9 @@
   ],
   "minimumReleaseAge": "3 days",
   "prHourlyLimit": 2,
+  "postUpdateOptions": [
+    "gomodTidy"
+  ],
   "customManagers": [
     {
       "customType": "regex",
