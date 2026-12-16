@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0-rc.68](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.67...v1.1.0-rc.68) (2026-12-16)
+
+
+### Dependencies
+
+* **go-mxl:** update go-mxl to v1.1.0-rc.22 ([697bf2a](https://github.com/qvest-digital/mxl-k8s/commit/697bf2a96530e1f7793620e167d9b379cef52e42))
+* **gomod:** update golang.org/x/net to v0.64.0 for CVE-2026-97044 ([697bf2a](https://github.com/qvest-digital/mxl-k8s/commit/697bf2a96530e1f7793620e167d9b379cef52e42))
+
+
+### Miscellaneous
+
+* **deps:** update alpine/kubectl docker tag to v1.37.4 ([#489](https://github.com/qvest-digital/mxl-k8s/issues/489)) ([c167c2b](https://github.com/qvest-digital/mxl-k8s/commit/c167c2b179b3c18018b0af227bef436976fd44f6))
+
 ## [1.1.0-rc.67](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.66...v1.1.0-rc.67) (2026-12-16)
 
 
