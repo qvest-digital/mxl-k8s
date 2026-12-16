@@ -90,13 +90,21 @@ func (w *writeCounter) funcs() interceptor.Funcs {
 	}
 }
 
-// stepFlusher runs one flusher tick to completion. A send returns once
-// the flusher has taken the tick, which it does only after finishing
-// the one before, so the first of two sends is run to completion by the
-// second.
-func stepFlusher(ticks chan<- time.Time) {
-	ticks <- time.Now()
-	ticks <- time.Now()
+// stepFlusher sends two ticks. A send returns once the flusher has taken
+// the tick, which it does only after finishing the one before, so the
+// first tick has run to completion when this returns; the second may
+// still be running and is finished by the next step's first send. A
+// flusher that has returned takes no tick, so done fails the test
+// instead of leaving the send blocked until the package timeout.
+func stepFlusher(t *testing.T, ticks chan<- time.Time, done <-chan struct{}) {
+	t.Helper()
+	for range 2 {
+		select {
+		case ticks <- time.Now():
+		case <-done:
+			t.Fatal("the flusher returned while ticks were still due")
+		}
+	}
 }
 
 // A healthy mirror's commit times move on every tick. Written into the
@@ -125,7 +133,7 @@ func TestTarget_FlusherBeatsTheLeaseNotTheStatus(t *testing.T) {
 	go r.runFlusher(ctx, done, key, entry)
 	defer func() { cancel(); <-done }()
 
-	stepFlusher(ticks)
+	stepFlusher(t, ticks, done)
 	s, h := w.counts()
 	require.Equal(t, 1, s, "the first observation goes to the status")
 	require.Equal(t, 1, h, "and to the heartbeat")
@@ -138,7 +146,7 @@ func TestTarget_FlusherBeatsTheLeaseNotTheStatus(t *testing.T) {
 	for at := time.Second; at <= 2*statusQuantum; at += time.Second {
 		next := start.Add(at)
 		entry.lastCommitAt.Store(&next)
-		stepFlusher(ticks)
+		stepFlusher(t, ticks, done)
 	}
 	s, h = w.counts()
 	assert.Equal(t, 1, s, "progress alone does not write the mirror's status")
@@ -363,15 +371,15 @@ func TestRunFlusher_RepublishesAfterRecovery(t *testing.T) {
 	defer func() { cancel(); <-done }()
 	statusWrites := func() int { s, _ := w.counts(); return s }
 
-	stepFlusher(ticks)
+	stepFlusher(t, ticks, done)
 	require.Equal(t, 1, statusWrites(), "the first observation is published")
 
 	entry.recovering.Store(true)
-	stepFlusher(ticks)
+	stepFlusher(t, ticks, done)
 	require.Equal(t, 1, statusWrites(), "the flusher stays parked while the recovery runs")
 
 	entry.recovering.Store(false)
-	stepFlusher(ticks)
+	stepFlusher(t, ticks, done)
 	require.Equal(t, 2, statusWrites(), "the unchanged state is published again after the recovery")
 }
 
