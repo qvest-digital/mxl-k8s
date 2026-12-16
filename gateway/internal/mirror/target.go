@@ -384,6 +384,11 @@ type TargetReconciler struct {
 	// sleeping.
 	nowFn func() time.Time
 
+	// flushTicks drives the flusher loop. Production leaves it nil and
+	// the flusher ticks every FlushInterval; tests pass an unbuffered
+	// channel and step the loop one tick per send.
+	flushTicks <-chan time.Time
+
 	mu      sync.Mutex
 	targets map[types.NamespacedName]*targetEntry
 
@@ -2680,8 +2685,12 @@ func (r *TargetReconciler) startFlusher(key types.NamespacedName, entry *targetE
 // unpublished for as long as the mirror stays down.
 func (r *TargetReconciler) runFlusher(ctx context.Context, done chan struct{}, key types.NamespacedName, entry *targetEntry) {
 	defer close(done)
-	t := time.NewTicker(r.flushInterval())
-	defer t.Stop()
+	ticks := r.flushTicks
+	if ticks == nil {
+		t := time.NewTicker(r.flushInterval())
+		defer t.Stop()
+		ticks = t.C
+	}
 
 	var last targetProgressState
 	var watch handshakeWatch
@@ -2692,7 +2701,7 @@ func (r *TargetReconciler) runFlusher(ctx context.Context, done chan struct{}, k
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case <-ticks:
 		}
 		// The recovery path owns Phase + Conditions while it rebuilds
 		// the fabric side. Skip the tick so the flusher's Degraded
