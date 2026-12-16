@@ -90,6 +90,15 @@ func (w *writeCounter) funcs() interceptor.Funcs {
 	}
 }
 
+// stepFlusher runs one flusher tick to completion. A send returns once
+// the flusher has taken the tick, which it does only after finishing
+// the one before, so the first of two sends is run to completion by the
+// second.
+func stepFlusher(ticks chan<- time.Time) {
+	ticks <- time.Now()
+	ticks <- time.Now()
+}
+
 // A healthy mirror's commit times move on every tick. Written into the
 // status they rewrote the whole mirror, descriptor included, and woke
 // every controller watching mirrors, every few seconds per mirror; the
@@ -324,6 +333,10 @@ func TestLeasePredicate_IgnoresMirrorHeartbeats(t *testing.T) {
 // status, so the flusher has to publish its state again once the
 // recovery is done, or the mirror reads Ready without the condition
 // until its next phase change.
+//
+// The loop is stepped tick by tick. On a wall clock the recovery can
+// start and end while the flusher is still inside its first publish,
+// and a correct flusher then never sees it.
 func TestRunFlusher_RepublishesAfterRecovery(t *testing.T) {
 	scheme := newSourceTestScheme(t)
 	key := types.NamespacedName{Namespace: "ns1", Name: "m1"}
@@ -333,8 +346,9 @@ func TestRunFlusher_RepublishesAfterRecovery(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}).
 		WithObjects(withDescriptors(mirror)...).WithInterceptorFuncs(w.funcs()).Build()
+	ticks := make(chan time.Time)
 	r := &TargetReconciler{Client: c, Scheme: scheme, NodeName: "node-a",
-		FlushInterval: time.Millisecond, targets: map[types.NamespacedName]*targetEntry{}}
+		flushTicks: ticks, targets: map[types.NamespacedName]*targetEntry{}}
 	entry := &targetEntry{infoStr: "info-1"}
 	now := time.Now()
 	entry.lastCommitAt.Store(&now)
@@ -343,13 +357,18 @@ func TestRunFlusher_RepublishesAfterRecovery(t *testing.T) {
 	done := make(chan struct{})
 	go r.runFlusher(ctx, done, key, entry)
 	defer func() { cancel(); <-done }()
-	require.Eventually(t, func() bool { s, _ := w.counts(); return s == 1 }, time.Second, time.Millisecond)
+	statusWrites := func() int { s, _ := w.counts(); return s }
+
+	stepFlusher(ticks)
+	require.Equal(t, 1, statusWrites(), "the first observation is published")
 
 	entry.recovering.Store(true)
-	time.Sleep(20 * time.Millisecond)
+	stepFlusher(ticks)
+	require.Equal(t, 1, statusWrites(), "the flusher stays parked while the recovery runs")
+
 	entry.recovering.Store(false)
-	require.Eventually(t, func() bool { s, _ := w.counts(); return s == 2 }, time.Second, time.Millisecond,
-		"the unchanged state is published again after the recovery")
+	stepFlusher(ticks)
+	require.Equal(t, 2, statusWrites(), "the unchanged state is published again after the recovery")
 }
 
 // The Lease delete runs ahead of a finalizer's removal and must not hold
