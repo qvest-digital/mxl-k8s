@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
 
@@ -75,6 +76,7 @@ const DefaultGracePeriod = 5 * time.Minute
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlflowmirrors,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile brings one MxlFlow's status in line with what the cluster
@@ -431,10 +433,10 @@ func keepPresent(locs []mxlv1alpha1.MxlFlowLocation, departed map[string]struct{
 	return kept
 }
 
-// departedNodes returns the node names in locs that have no Node
-// object. The reads are served by the cache the Node watch already
-// requires; the operator is a single Deployment, not a per-node
-// DaemonSet, so that cache exists once cluster-wide.
+// departedNodes returns the node names in locs that are gone. The reads
+// are served by the caches the Node and MxlNode watches already
+// require; the operator is a single Deployment, not a per-node
+// DaemonSet, so they exist once cluster-wide.
 func (r *Reconciler) departedNodes(ctx context.Context, locs []mxlv1alpha1.MxlFlowLocation) (map[string]struct{}, error) {
 	departed := map[string]struct{}{}
 	seen := map[string]struct{}{}
@@ -447,14 +449,12 @@ func (r *Reconciler) departedNodes(ctx context.Context, locs []mxlv1alpha1.MxlFl
 		}
 		seen[loc.NodeName] = struct{}{}
 
-		var node corev1.Node
-		err := r.Get(ctx, types.NamespacedName{Name: loc.NodeName}, &node)
-		switch {
-		case err == nil:
-		case apierrors.IsNotFound(err):
+		gone, err := mxlnode.Gone(ctx, r.Client, loc.NodeName)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
 			departed[loc.NodeName] = struct{}{}
-		default:
-			return nil, fmt.Errorf("look up node %s: %w", loc.NodeName, err)
 		}
 	}
 	return departed, nil
@@ -535,6 +535,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(nodeDeletedOnly()),
 		).
 		Watches(
+			&mxlv1alpha1.MxlNode{},
+			handler.EnqueueRequestsFromMapFunc(r.nodeToFlows),
+			builder.WithPredicates(nodeDeletedOnly()),
+		).
+		Watches(
 			&mxlv1alpha1.MxlFlowMirror{},
 			handler.EnqueueRequestsFromMapFunc(mirrorToFlow),
 		).
@@ -548,23 +553,22 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // nodeToFlows enqueues every MxlFlow carrying a location for the
-// departed node. A Node deletion raises no event on the flows that
+// departed node. A node's deletion raises no event on the flows that
 // reference it, so without this the stranded entry survives until
-// something else happens to touch the same flow.
+// something else happens to touch the same flow. Both the Node and the
+// MxlNode deletion enqueue, since whichever the cache sees last is the
+// one that finds the node gone.
 func (r *Reconciler) nodeToFlows(ctx context.Context, obj client.Object) []reconcile.Request {
-	node, ok := obj.(*corev1.Node)
-	if !ok {
-		return nil
-	}
+	node := obj
 	var flows mxlv1alpha1.MxlFlowList
 	if err := r.List(ctx, &flows); err != nil {
-		log.FromContext(ctx).Error(err, "list MxlFlows for departed node", "node", node.Name)
+		log.FromContext(ctx).Error(err, "list MxlFlows for departed node", "node", node.GetName())
 		return nil
 	}
 	var out []reconcile.Request
 	for i := range flows.Items {
 		for _, loc := range flows.Items[i].Status.Locations {
-			if loc.NodeName == node.Name {
+			if loc.NodeName == node.GetName() {
 				out = append(out, reconcile.Request{
 					NamespacedName: types.NamespacedName{Name: flows.Items[i].Name},
 				})

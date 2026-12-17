@@ -14,6 +14,7 @@ component, showing the workflow rather than a labelled rectangle.
 | `MxlFlow` | Cluster | agent (on first appearance) | agent (`locations`), operator (everything else) | operator, gateway (source side), agent |
 | `Lease` (coordination.k8s.io, `mxl-system`) | Namespaced | agent | agent | operator, agent |
 | `MxlDomain` | Cluster (per domain) | user or chart (`domains`) | agent (its node's `nodes[]` entry), operator (`Materialised`) | operator, agent |
+| `MxlNode` | Cluster (per node) | operator (one per Node, owned by it) | operator (`Ready`, `lastSeen` from the Node) | operator, agent, gateway |
 | `MxlNodeCapabilities` | Cluster (per-node) | gateway | gateway | operator (observe), gateway |
 
 The RBAC verbs that encode this table live in
@@ -73,7 +74,8 @@ ago. A node that has left the cluster is equally unambiguous at either
 end of a mirror: nothing will publish on it again and no gateway will
 open a writer there, and node departure is already the one signal the
 platform treats as terminal -- it is what separates a departed node
-from a drained one. Only a flow that names no origin while its nodes
+from a drained one. A node has left once neither its `MxlNode` nor a
+Node of its name exists. Only a flow that names no origin while its nodes
 are still present waits, because a producer that is restarting looks
 exactly like that until it republishes. A flow whose id an
 `MxlFlowRedundancySet` names as its output does not: on mxlfs, where

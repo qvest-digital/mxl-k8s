@@ -49,6 +49,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	"github.com/qvest-digital/mxl-k8s/api/selection"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
@@ -167,6 +168,7 @@ const (
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 // Reconcile judges one mirror and acts on the judgement.
@@ -648,24 +650,12 @@ func (r *Reconciler) nodeCapabilities(ctx context.Context, nodeName string) (mxl
 	return caps.Status, nil
 }
 
-// nodeGone reports whether the named Node is absent from the API. An
-// empty name reports false: a mirror with no node recorded is
-// malformed rather than orphaned, and deleting it on that basis would
-// act on a field that was never written.
+// nodeGone reports whether the named node has departed. An empty name
+// reports false: a mirror with no node recorded is malformed rather
+// than orphaned, and deleting it on that basis would act on a field
+// that was never written.
 func (r *Reconciler) nodeGone(ctx context.Context, name string) (bool, error) {
-	if name == "" {
-		return false, nil
-	}
-	var node corev1.Node
-	err := r.Get(ctx, types.NamespacedName{Name: name}, &node)
-	switch {
-	case err == nil:
-		return false, nil
-	case apierrors.IsNotFound(err):
-		return true, nil
-	default:
-		return false, fmt.Errorf("look up node %s: %w", name, err)
-	}
+	return mxlnode.Gone(ctx, r.Client, name)
 }
 
 // writeConditions publishes Claimed and Sourceable with server-side
@@ -941,6 +931,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		).
 		Watches(
 			&corev1.Node{},
+			handler.EnqueueRequestsFromMapFunc(r.nodeToMirrors),
+			builder.WithPredicates(nodeDeletedOnly()),
+		).
+		Watches(
+			&mxlv1alpha1.MxlNode{},
 			handler.EnqueueRequestsFromMapFunc(r.nodeToMirrors),
 			builder.WithPredicates(nodeDeletedOnly()),
 		)

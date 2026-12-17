@@ -125,7 +125,7 @@ That installs:
   one Pod per node;
 - the CRDs (`MxlFlow`, `MxlReceiver`, `MxlFlowMirror`,
   `MxlFlowMirrorTarget`, `MxlFlowRedundancySet`, `MxlDomain`,
-  `MxlNodeCapabilities`);
+  `MxlNode`, `MxlNodeCapabilities`);
 - ClusterRoles and ClusterRoleBindings for the above;
 - one `MxlDomain` per entry in `domains` (by default `default`, in
   the `domain` directory the agent and gateway watch).

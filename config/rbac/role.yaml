@@ -47,6 +47,7 @@ rules:
   - mxlflowmirrors/status
   - mxlflowredundancysets/status
   - mxlflows/status
+  - mxlnodes/status
   - mxlreceivers/status
   verbs:
   - get
@@ -56,6 +57,7 @@ rules:
   - mxl.qvest-digital.com
   resources:
   - mxlflowmirrors
+  - mxlnodes
   verbs:
   - create
   - delete

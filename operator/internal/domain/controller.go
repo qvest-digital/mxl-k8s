@@ -39,6 +39,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxldomains,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxldomains/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 
 // Reconcile is the entry point for MxlDomain change events.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -80,15 +81,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, r.Status().Update(ctx, &d)
 }
 
-// pruneDeparted drops the entries of nodes that no longer exist.
+// pruneDeparted drops the entries of nodes that have neither an
+// MxlNode nor a Node.
 func (r *Reconciler) pruneDeparted(ctx context.Context, d *mxlv1alpha1.MxlDomain) (bool, error) {
 	var nodes corev1.NodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return false, fmt.Errorf("list nodes: %w", err)
 	}
-	present := make(map[string]bool, len(nodes.Items))
+	var mxlNodes mxlv1alpha1.MxlNodeList
+	if err := r.List(ctx, &mxlNodes); err != nil {
+		return false, fmt.Errorf("list MxlNodes: %w", err)
+	}
+	present := make(map[string]bool, len(nodes.Items)+len(mxlNodes.Items))
 	for i := range nodes.Items {
 		present[nodes.Items[i].Name] = true
+	}
+	for i := range mxlNodes.Items {
+		present[mxlNodes.Items[i].Name] = true
 	}
 	kept := d.Status.Nodes[:0]
 	for _, n := range d.Status.Nodes {
@@ -153,13 +162,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A node leaving raises no event on the domains that list it.
 		Watches(&corev1.Node{},
 			handler.EnqueueRequestsFromMapFunc(r.allDomains),
-			builder.WithPredicates(predicate.Funcs{
-				CreateFunc:  func(event.CreateEvent) bool { return false },
-				UpdateFunc:  func(event.UpdateEvent) bool { return false },
-				GenericFunc: func(event.GenericEvent) bool { return false },
-				DeleteFunc:  func(event.DeleteEvent) bool { return true },
-			})).
+			builder.WithPredicates(deletedOnly)).
+		Watches(&mxlv1alpha1.MxlNode{},
+			handler.EnqueueRequestsFromMapFunc(r.allDomains),
+			builder.WithPredicates(deletedOnly)).
 		Complete(r)
+}
+
+var deletedOnly = predicate.Funcs{
+	CreateFunc:  func(event.CreateEvent) bool { return false },
+	UpdateFunc:  func(event.UpdateEvent) bool { return false },
+	GenericFunc: func(event.GenericEvent) bool { return false },
+	DeleteFunc:  func(event.DeleteEvent) bool { return true },
 }
 
 // allDomains enqueues every MxlDomain. There are few, and any of them

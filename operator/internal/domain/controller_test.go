@@ -137,6 +137,18 @@ func TestReconcilePrunesDepartedNodes(t *testing.T) {
 	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 }
 
+// A node with only an MxlNode has no Kubernetes Node to be found by,
+// and pruning it would drop a satellite's entries on every pass.
+func TestReconcileKeepsANodeWithOnlyAnMxlNode(t *testing.T) {
+	d := domain("studio",
+		mxlv1alpha1.MxlDomainNodeStatus{NodeName: "st-host", Ready: true, Mirrored: true})
+	c := runReconcile(t, &mxlv1alpha1.MxlNode{ObjectMeta: metav1.ObjectMeta{Name: "st-host"}}, d)
+
+	var after mxlv1alpha1.MxlDomain
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: "studio"}, &after))
+	require.Len(t, after.Status.Nodes, 1)
+}
+
 // A domain materialised on several nodes but not mirrored holds a
 // separate store on each, while a controller given its id will assume
 // any node reaches any of its flows. That has to be visible.

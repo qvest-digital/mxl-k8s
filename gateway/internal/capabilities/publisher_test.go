@@ -519,6 +519,49 @@ func TestEnsureExists_OwnedByItsNode(t *testing.T) {
 		"a gateway that cannot reach the API must not be able to hold a node in Terminating")
 }
 
+// testMxlNode is the MxlNode the operator keeps for testNode.
+func testMxlNode() *mxlv1alpha1.MxlNode {
+	return &mxlv1alpha1.MxlNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", UID: "mxlnode-uid-1"},
+		Spec:       mxlv1alpha1.MxlNodeSpec{Type: mxlv1alpha1.MxlNodeTypeNode},
+	}
+}
+
+// The MxlNode is what every node has, whatever it stands for, so it is
+// the owner once the operator has written it.
+func TestEnsureExists_OwnedByItsMxlNode(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(testNode(), testMxlNode()).Build()
+	p := &Publisher{Client: c, NodeName: "n1", Providers: []fabrics.Provider{fabrics.ProviderTCP}}
+	require.NoError(t, p.EnsureExists(context.Background()))
+
+	got := getCR(t, p)
+	require.Len(t, got.OwnerReferences, 1)
+	ref := got.OwnerReferences[0]
+	assert.Equal(t, "mxl.qvest-digital.com/v1alpha1", ref.APIVersion)
+	assert.Equal(t, "MxlNode", ref.Kind)
+	assert.Equal(t, types.UID("mxlnode-uid-1"), ref.UID)
+}
+
+// A resource a gateway put under the Node, before the operator wrote
+// the MxlNode, moves under the MxlNode on the next start.
+func TestEnsureExists_MovesFromTheNodeToTheMxlNode(t *testing.T) {
+	cr := existingCR()
+	cr.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "v1", Kind: "Node", Name: "n1", UID: "node-uid-1",
+	}}
+	p := &Publisher{
+		Client:    newClient(t, cr).WithObjects(testMxlNode()).Build(),
+		NodeName:  "n1",
+		Providers: []fabrics.Provider{fabrics.ProviderTCP},
+	}
+	require.NoError(t, p.EnsureExists(context.Background()))
+
+	got := getCR(t, p)
+	require.Len(t, got.OwnerReferences, 1)
+	assert.Equal(t, "MxlNode", got.OwnerReferences[0].Kind)
+	assert.Equal(t, types.UID("mxlnode-uid-1"), got.OwnerReferences[0].UID)
+}
+
 // Resources created before the owner reference existed have to pick
 // it up, or they are never collected.
 func TestEnsureExists_AdoptsAnUnownedResource(t *testing.T) {

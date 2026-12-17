@@ -173,11 +173,39 @@ func TestNodeToFlows_EnqueuesOnlyReferencingFlows(t *testing.T) {
 	assert.Equal(t, referencing.Name, got[0].Name)
 }
 
-func TestNodeToFlows_NonNodeObjectReturnsNil(t *testing.T) {
+// The MxlNode is deleted after its Node, and whichever deletion the
+// cache sees last is the one that finds the node gone, so both map.
+func TestNodeToFlows_MxlNodeMapsLikeTheNode(t *testing.T) {
 	scheme := newScheme(t)
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	referencing := newFlow(mxlv1alpha1.MxlFlowLocation{NodeName: "gone"})
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(referencing).Build()
 	r := &Reconciler{Client: c, Scheme: scheme}
-	assert.Nil(t, r.nodeToFlows(context.Background(), newFlow()))
+	got := r.nodeToFlows(context.Background(), &mxlv1alpha1.MxlNode{ObjectMeta: metav1.ObjectMeta{Name: "gone"}})
+	require.Len(t, got, 1)
+	assert.Equal(t, referencing.Name, got[0].Name)
+}
+
+// A node with an MxlNode and no Kubernetes Node, such as a satellite,
+// is present: only the absence of both is a departure.
+func TestReconcile_MxlNodeOnlyLocation_IsKept(t *testing.T) {
+	scheme := newScheme(t)
+	flow := newFlow(mxlv1alpha1.MxlFlowLocation{NodeName: "st-host", Phase: mxlv1alpha1.MxlFlowLocationOrigin})
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlow{}).
+		WithObjects(flow.DeepCopy(), &mxlv1alpha1.MxlNode{ObjectMeta: metav1.ObjectMeta{Name: "st-host"}}).
+		Build()
+
+	r := &Reconciler{Client: c, Scheme: scheme}
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: flow.Name},
+	})
+	require.NoError(t, err)
+
+	var after mxlv1alpha1.MxlFlow
+	require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: flow.Name}, &after))
+	require.Len(t, after.Status.Locations, 1)
+	assert.Equal(t, "st-host", after.Status.Locations[0].NodeName)
 }
 
 // Node objects churn constantly on heartbeats and conditions. Only a

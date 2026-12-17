@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
@@ -18,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/qvest-digital/mxl-k8s/api/mxlnode"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
 
@@ -43,6 +43,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodecapabilities,verbs=delete;get;list;watch
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodecapabilities/status,verbs=get
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=get;list;watch
 
 // Reconcile deletes the resource when its node is absent.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -57,15 +58,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if nodeName == "" {
 		nodeName = obj.Name
 	}
-	var node corev1.Node
-	err := r.Get(ctx, types.NamespacedName{Name: nodeName}, &node)
-	if err == nil {
+	gone, err := mxlnode.Gone(ctx, r.Client, nodeName)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !gone {
 		l.V(1).Info("observed MxlNodeCapabilities",
 			"nodeName", nodeName, "providers", len(obj.Status.Providers))
 		return ctrl.Result{}, nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("get Node %q: %w", nodeName, err)
 	}
 
 	// Delete against the observed UID so a node that rejoins between
@@ -91,23 +91,25 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.nodeToCapabilities),
 			builder.WithPredicates(nodeDeletedOnly()),
 		).
+		Watches(
+			&mxlv1alpha1.MxlNode{},
+			handler.EnqueueRequestsFromMapFunc(r.nodeToCapabilities),
+			builder.WithPredicates(nodeDeletedOnly()),
+		).
 		Named("mxlnodecapabilities").
 		Complete(r)
 }
 
 // nodeToCapabilities enqueues the resources naming the departed node.
-// A Node deletion raises no event on them, so without this a resource
-// carrying no owner reference survives until something else touches
-// it.
+// A node's deletion raises no event on them, so without this a
+// resource carrying no owner reference survives until something else
+// touches it.
 func (r *Reconciler) nodeToCapabilities(ctx context.Context, obj client.Object) []reconcile.Request {
-	node, ok := obj.(*corev1.Node)
-	if !ok {
-		return nil
-	}
+	node := obj
 	var caps mxlv1alpha1.MxlNodeCapabilitiesList
 	if err := r.List(ctx, &caps); err != nil {
 		log.FromContext(ctx).Error(err, "list MxlNodeCapabilities for a departed node",
-			"nodeName", node.Name)
+			"nodeName", node.GetName())
 		return nil
 	}
 	var out []reconcile.Request
@@ -117,7 +119,7 @@ func (r *Reconciler) nodeToCapabilities(ctx context.Context, obj client.Object) 
 		if name == "" {
 			name = item.Name
 		}
-		if name == node.Name {
+		if name == node.GetName() {
 			out = append(out, reconcile.Request{
 				NamespacedName: types.NamespacedName{Name: item.Name},
 			})

@@ -50,8 +50,9 @@ Four pieces, all running inside the cluster:
   on a single node.
 
 The CRDs (`MxlFlow`, `MxlReceiver`, `MxlFlowMirror`,
-`MxlDomain`, `MxlNodeCapabilities`) describe flows, who wants
-them, and what each node can carry.
+`MxlDomain`, `MxlNode`, `MxlNodeCapabilities`) describe flows, who
+wants them, the nodes they move between, and what each node can
+carry.
 
 For the full architecture walkthrough (per-node anatomy,
 control-plane and data-plane sequences, lifecycle diagrams) see

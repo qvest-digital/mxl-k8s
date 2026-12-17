@@ -109,6 +109,39 @@ func TestReconcile_SourceFinalizerKeptWhileSourceNodeExists(t *testing.T) {
 		"while the source node is registered its gateway owns the teardown")
 }
 
+// A node without a Kubernetes Node, such as a satellite, is still a
+// node while its MxlNode exists.
+func TestReconcile_SourceFinalizerKeptWhileSourceMxlNodeExists(t *testing.T) {
+	scheme := newSourceTestScheme(t)
+	mirror := deletingMirror("node-b", "node-c")
+	mn := &mxlv1alpha1.MxlNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-b"},
+		Spec:       mxlv1alpha1.MxlNodeSpec{Type: mxlv1alpha1.MxlNodeTypeNode},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}).
+		WithObjects(withDescriptors(mirror, mn)...).
+		Build()
+
+	r := &SourceReconciler{
+		Client:   c,
+		Scheme:   scheme,
+		NodeName: "node-a",
+		sources:  map[types.NamespacedName]*sourceEntry{},
+		attempts: attemptTable[sourceAddInputs]{},
+	}
+
+	key := types.NamespacedName{Namespace: "ns1", Name: "m1"}
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+
+	var live mxlv1alpha1.MxlFlowMirror
+	require.NoError(t, c.Get(context.Background(), key, &live))
+	assert.True(t, controllerutil.ContainsFinalizer(&live, SourceFinalizerName))
+}
+
 // Target-side mirror image: the same ownership gate orphans the same
 // way when a target node is reclaimed.
 func TestReconcile_TargetFinalizerReapedWhenTargetNodeGone(t *testing.T) {
