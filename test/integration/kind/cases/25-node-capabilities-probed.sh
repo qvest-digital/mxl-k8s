@@ -61,16 +61,24 @@ for node in $nodes; do
   done
   echo "   interfaces: $(echo "$addresses" | tr '\n' ' ')"
 
-  # Owned by its Node, which is the only thing that deletes one.
+  # Owned by its node, which is the only thing that deletes one: the
+  # MxlNode, or the Node while the operator has not written the
+  # MxlNode yet. A gateway that starts first is owned by the Node.
   owner_uid="$("${KUBECTL[@]}" get "mxlnodecapabilities/${node}" \
     -o 'jsonpath={.metadata.ownerReferences[0].uid}' 2>/dev/null || true)"
   node_uid="$("${KUBECTL[@]}" get "node/${node}" -o 'jsonpath={.metadata.uid}' 2>/dev/null || true)"
-  if [ -z "$owner_uid" ] || [ "$owner_uid" != "$node_uid" ]; then
-    echo "   owner uid '${owner_uid:-unset}', Node uid '${node_uid:-unset}'" >&2
+  mxlnode_uid="$("${KUBECTL[@]}" get "mxlnode/${node}" -o 'jsonpath={.metadata.uid}' 2>/dev/null || true)"
+  if [ -z "$mxlnode_uid" ]; then
+    echo "   no MxlNode for ${node}" >&2
     failed=1
     continue
   fi
-  echo "   owned by its Node"
+  if [ -z "$owner_uid" ] || { [ "$owner_uid" != "$node_uid" ] && [ "$owner_uid" != "$mxlnode_uid" ]; }; then
+    echo "   owner uid '${owner_uid:-unset}', MxlNode uid '${mxlnode_uid}', Node uid '${node_uid:-unset}'" >&2
+    failed=1
+    continue
+  fi
+  echo "   owned by its node"
 
   # --providers is any here, so a provider with no hardware is
   # published with a zero count rather than omitted. selection.Resolve

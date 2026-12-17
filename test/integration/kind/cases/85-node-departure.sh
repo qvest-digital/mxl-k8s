@@ -101,9 +101,10 @@ stale_ready="$(mirrors_sourced_from "$victim" | grep -c '=Ready$' || true)"
   || fail "${stale_ready} mirror(s) still report Ready with sourceNode=${victim}"
 echo "  no mirror reports Ready with sourceNode=${victim}"
 
-# The capabilities resource is owned by its Node, so it is collected
+# The capabilities resource is owned by its node, so it is collected
 # with it. Nothing else deletes one, and a cluster that recycles
 # capacity would otherwise keep a resource per node that ever existed.
+# The MxlNode is owned by the Node and goes with it.
 deadline=$(( $(date +%s) + PRUNE_TIMEOUT_SECS ))
 while [ "$(date +%s)" -lt "$deadline" ]; do
   "${KUBECTL[@]}" get mxlnodecapabilities "$victim" >/dev/null 2>&1 || break
@@ -115,6 +116,17 @@ if "${KUBECTL[@]}" get mxlnodecapabilities "$victim" >/dev/null 2>&1; then
 fi
 echo "  MxlNodeCapabilities/${victim} collected with the node"
 
+deadline=$(( $(date +%s) + PRUNE_TIMEOUT_SECS ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  "${KUBECTL[@]}" get mxlnode "$victim" >/dev/null 2>&1 || break
+  sleep 3
+done
+if "${KUBECTL[@]}" get mxlnode "$victim" >/dev/null 2>&1; then
+  "${KUBECTL[@]}" get mxlnode "$victim" -o yaml >&2
+  fail "MxlNode/${victim} outlived its Node"
+fi
+echo "  MxlNode/${victim} collected with the node"
+
 restore_node
 
 deadline=$(( $(date +%s) + REJOIN_TIMEOUT_SECS ))
@@ -125,21 +137,39 @@ done
 "${KUBECTL[@]}" get node "$victim" >/dev/null 2>&1 \
   || fail "${victim} never came back; later cases would run a worker short"
 
-# The rejoined node registers a new UID. The gateway has to own the
-# recreated resource by that one: a reference to the departed Node
-# would have it collected again as dangling.
+# The rejoined node registers a new UID, and the operator writes a new
+# MxlNode owned by it. The gateway has to own the recreated resource by
+# the new MxlNode, or by the new Node when it starts first: a reference
+# to either departed object would have it collected again as dangling.
 node_uid="$("${KUBECTL[@]}" get node "$victim" -o 'jsonpath={.metadata.uid}')"
+deadline=$(( $(date +%s) + REJOIN_TIMEOUT_SECS ))
+mxlnode_owner=""
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  mxlnode_owner="$("${KUBECTL[@]}" get mxlnode "$victim" \
+    -o 'jsonpath={.metadata.ownerReferences[0].uid}' 2>/dev/null || true)"
+  [ -n "$mxlnode_owner" ] && break
+  sleep 3
+done
+[ -n "$mxlnode_owner" ] \
+  || fail "MxlNode/${victim} was not recreated after the rejoin"
+[ "$mxlnode_owner" = "$node_uid" ] \
+  || fail "MxlNode/${victim} is owned by ${mxlnode_owner}, not the rejoined Node ${node_uid}"
+mxlnode_uid="$("${KUBECTL[@]}" get mxlnode "$victim" -o 'jsonpath={.metadata.uid}')"
+echo "  MxlNode/${victim} recreated, owned by the rejoined Node"
+
+# The gateway may still hold the departed MxlNode's UID until its
+# resource is collected and recreated, so wait for it to settle.
 deadline=$(( $(date +%s) + REJOIN_TIMEOUT_SECS ))
 owner_uid=""
 while [ "$(date +%s)" -lt "$deadline" ]; do
   owner_uid="$("${KUBECTL[@]}" get mxlnodecapabilities "$victim" \
     -o 'jsonpath={.metadata.ownerReferences[0].uid}' 2>/dev/null || true)"
-  [ -n "$owner_uid" ] && break
+  { [ "$owner_uid" = "$mxlnode_uid" ] || [ "$owner_uid" = "$node_uid" ]; } && break
   sleep 3
 done
 [ -n "$owner_uid" ] \
   || fail "MxlNodeCapabilities/${victim} was not recreated after the rejoin"
-[ "$owner_uid" = "$node_uid" ] \
-  || fail "MxlNodeCapabilities/${victim} is owned by ${owner_uid}, not the rejoined Node ${node_uid}"
-echo "  MxlNodeCapabilities/${victim} recreated, owned by the rejoined Node"
+{ [ "$owner_uid" = "$mxlnode_uid" ] || [ "$owner_uid" = "$node_uid" ]; } \
+  || fail "MxlNodeCapabilities/${victim} is owned by ${owner_uid}, neither the rejoined MxlNode ${mxlnode_uid} nor Node ${node_uid}"
+echo "  MxlNodeCapabilities/${victim} recreated, owned by the rejoined node"
 

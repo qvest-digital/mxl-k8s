@@ -13,6 +13,7 @@ CRDS=(
   mxlflowmirrors.mxl.qvest-digital.com
   mxlflowmirrortargets.mxl.qvest-digital.com
   mxlreceivers.mxl.qvest-digital.com
+  mxlnodes.mxl.qvest-digital.com
   mxlnodecapabilities.mxl.qvest-digital.com
 )
 

@@ -186,7 +186,7 @@ enumeration behind it runs at most every `--probe-period`, because
 each sweep covers every provider libfabric was built with and warns
 about those it finds no device for.
 
-The resource is owned by its Node, so it is collected with the node.
+The resource is owned by its node's MxlNode (by the Node until the operator has written it), so it is collected with the node.
 
 Each provider entry carries the devices found for it:
 
