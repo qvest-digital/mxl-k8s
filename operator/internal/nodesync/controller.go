@@ -122,8 +122,14 @@ func (r *Reconciler) syncMeta(ctx context.Context, mn *mxlv1alpha1.MxlNode, node
 	return nil
 }
 
-// syncStatus copies the Node's Ready condition and its heartbeat.
+// syncStatus copies the Node's Ready condition and its heartbeat. The
+// status is patched rather than updated: this pass can start from a
+// cached MxlNode that predates the previous pass's write, as it does
+// right after the MxlNode is created, and an update from that copy is
+// refused as a conflict. The operator is the only writer of the status,
+// so there is nothing for a resourceVersion to protect.
 func (r *Reconciler) syncStatus(ctx context.Context, mn *mxlv1alpha1.MxlNode, node *corev1.Node) error {
+	orig := mn.DeepCopy()
 	before := mn.Status.DeepCopy()
 	cond := metav1.Condition{
 		Type:               mxlv1alpha1.ConditionTypeNodeReady,
@@ -151,8 +157,8 @@ func (r *Reconciler) syncStatus(ctx context.Context, mn *mxlv1alpha1.MxlNode, no
 	if statusEqual(before, &mn.Status) {
 		return nil
 	}
-	if err := r.Status().Update(ctx, mn); err != nil {
-		return fmt.Errorf("update MxlNode status: %w", err)
+	if err := r.Status().Patch(ctx, mn, client.MergeFrom(orig)); err != nil {
+		return fmt.Errorf("patch MxlNode status: %w", err)
 	}
 	return nil
 }
