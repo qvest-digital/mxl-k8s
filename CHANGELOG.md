@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.1.0-rc.69](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.68...v1.1.0-rc.69) (2026-12-17)
+
+
+### Features
+
+* **mxlnode:** replace Node with MXLNode to prepare for multi-cluster MX ([#510](https://github.com/qvest-digital/mxl-k8s/issues/510)) ([b1c722e](https://github.com/qvest-digital/mxl-k8s/commit/b1c722e63239df47baa9cc3afdd00440bc19e6ac))
+
+
+### Dependencies
+
+* **gomod:** update go modules ([#448](https://github.com/qvest-digital/mxl-k8s/issues/448)) ([decff99](https://github.com/qvest-digital/mxl-k8s/commit/decff9924ba26a20ca7df9309a38639f5e5087c1))
+* **tools:** update ci tool versions ([#444](https://github.com/qvest-digital/mxl-k8s/issues/444)) ([3458997](https://github.com/qvest-digital/mxl-k8s/commit/34589971405faa7a4d3de099c45a17b6590703ca))
+
+
+### Continuous Integration
+
+* **renovate:** run go mod tidy after Go module updates ([#512](https://github.com/qvest-digital/mxl-k8s/issues/512)) ([87c3665](https://github.com/qvest-digital/mxl-k8s/commit/87c3665f5e542563697f5702bbe2a2cdb3071c98))
+
 ## [1.1.0-rc.68](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.67...v1.1.0-rc.68) (2026-12-16)
 
 
