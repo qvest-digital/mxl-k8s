@@ -49,11 +49,10 @@ type MxlNodeStatus struct {
 // +kubebuilder:printcolumn:name=Ready,type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name=Age,type=date,JSONPath=`.metadata.creationTimestamp`
 
-// MxlNode is a node mxl-k8s moves flows to and from. Its name is the
-// node name every other kind carries, in MxlFlow locations,
-// MxlFlowMirror source and target nodes, MxlDomain node entries and
-// Lease names. A node has departed once neither its MxlNode nor a
-// Kubernetes Node of the same name exists.
+// MxlNode is a node mxl-k8s moves flows to and from. A MxlNode can be kubernetes nodes from this cluster, or
+// external hosts and clusters. Other clusters appear as a singular node to this cluster. The MxlNode name is
+// used in other k8s objects (MxlFlow, MxlFlowMirror, MxlDomain, ...) and has to be unique. A node has departed
+// if both its MxlNode and a Kubernetes Node of the same name are gone.
 type MxlNode struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
