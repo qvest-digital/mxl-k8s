@@ -30,10 +30,10 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-            MxlNode is a node mxl-k8s moves flows to and from. A MxlNode can be kubernetes nodes from this cluster, or 
-            external hosts and clusters. Other clusters appear as a singular node to this cluster. The MxlNode name is 
-            used in other k8s objects (MxlFlow, MxlFlowMirror, MxlDomain, ...) and has to be unique. A node has departed
-            if both its MxlNode and a Kubernetes Node of the same name are gone.
+          MxlNode is a node mxl-k8s moves flows to and from. A MxlNode can be kubernetes nodes from this cluster, or
+          external hosts and clusters. Other clusters appear as a singular node to this cluster. The MxlNode name is
+          used in other k8s objects (MxlFlow, MxlFlowMirror, MxlDomain, ...) and has to be unique. A node has departed
+          if both its MxlNode and a Kubernetes Node of the same name are gone.
         properties:
           apiVersion:
             description: |-
