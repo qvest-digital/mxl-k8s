@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
 )
@@ -172,4 +173,40 @@ func TestReconcile_LeavesAnotherTypeAlone(t *testing.T) {
 	assert.Equal(t, map[string]string{"mine": "yes"}, mn.Labels)
 	assert.Empty(t, mn.OwnerReferences)
 	assert.Empty(t, mn.Status.Conditions)
+}
+
+// The MxlNode create event starts a pass that reads the MxlNode from the
+// informer cache, which can still hold the object as it was before the
+// previous pass wrote its status. The status write from that copy must
+// not be refused as a conflict.
+func TestReconcile_StatusFromAStaleMxlNodeIsNotAConflict(t *testing.T) {
+	n := node("n1", "uid-1", nil, corev1.ConditionTrue)
+	created := &mxlv1alpha1.MxlNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1", OwnerReferences: []metav1.OwnerReference{ownerRef(n)}},
+		Spec:       mxlv1alpha1.MxlNodeSpec{Type: mxlv1alpha1.MxlNodeTypeNode},
+	}
+	base := fake.NewClientBuilder().WithScheme(newScheme()).
+		WithStatusSubresource(&mxlv1alpha1.MxlNode{}).WithObjects(n, created).Build()
+
+	stale := get(t, base, "n1")
+	// Someone writes the object after the copy the cache still holds.
+	moved := stale.DeepCopy()
+	moved.Annotations = map[string]string{"written": "after"}
+	require.NoError(t, base.Update(context.Background(), moved))
+
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if mn, ok := obj.(*mxlv1alpha1.MxlNode); ok {
+				stale.DeepCopyInto(mn)
+				return nil
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	})
+	reconcile(t, c, "n1")
+
+	mn := get(t, base, "n1")
+	cond := meta.FindStatusCondition(mn.Status.Conditions, mxlv1alpha1.ConditionTypeNodeReady)
+	require.NotNil(t, cond)
+	assert.Equal(t, metav1.ConditionTrue, cond.Status)
 }
