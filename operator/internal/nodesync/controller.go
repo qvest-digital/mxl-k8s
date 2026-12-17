@@ -23,14 +23,17 @@ import (
 )
 
 // Reconciler creates the MxlNode of a Node, owned by it, and copies the
-// Node's labels and Ready condition onto it. Garbage collection deletes
-// the MxlNode with its Node, which is what makes the node depart.
+// Node's labels and Ready condition onto it. A node departs when its
+// MxlNode is deleted. Garbage collection does that with the Node, and
+// the reconciler does it for an MxlNode of type Node that outlives its
+// Node, which garbage collection never reaches once the owner
+// reference is gone (an orphaning delete, a restore, a hand-made one).
 type Reconciler struct {
 	client.Client
 }
 
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
-// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=create;get;list;patch;update;watch
+// +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=create;delete;get;list;patch;update;watch
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes/status,verbs=get;patch;update
 
 // Reconcile brings the MxlNode named like the request in step with its
@@ -40,8 +43,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	var node corev1.Node
 	if err := r.Get(ctx, req.NamespacedName, &node); err != nil {
-		// Garbage collection removes the MxlNode of a deleted Node.
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, r.deleteOrphan(ctx, req.NamespacedName)
+		}
+		return ctrl.Result{}, err
 	}
 	if node.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
@@ -78,6 +83,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	return ctrl.Result{}, r.syncStatus(ctx, &mn, &node)
+}
+
+// deleteOrphan deletes the MxlNode of a Node that does not exist, when
+// it is one of type Node. Other types stand for nodes that have no Node
+// to be absent. The UID precondition keeps a Node that re-registers
+// between the read and the delete from losing the MxlNode written for
+// it.
+func (r *Reconciler) deleteOrphan(ctx context.Context, key types.NamespacedName) error {
+	var mn mxlv1alpha1.MxlNode
+	if err := r.Get(ctx, key, &mn); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if mn.Spec.Type != mxlv1alpha1.MxlNodeTypeNode || mn.DeletionTimestamp != nil {
+		return nil
+	}
+	if err := r.Delete(ctx, &mn, client.Preconditions{UID: &mn.UID}); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	log.FromContext(ctx).Info("deleted an MxlNode whose Node does not exist", "node", key.Name)
+	return nil
 }
 
 // syncMeta copies the Node's labels, which MxlDomain node selectors are

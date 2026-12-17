@@ -15,10 +15,12 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
-  # The operator keeps an MxlNode for every Node, owned by it.
+  # The operator keeps an MxlNode for every Node, owned by it, and
+  # deletes one whose Node is absent and which garbage collection
+  # cannot reach because it carries no owner reference.
   - apiGroups: [mxl.qvest-digital.com]
     resources: [mxlnodes]
-    verbs: [create, get, list, patch, update, watch]
+    verbs: [create, delete, get, list, patch, update, watch]
   - apiGroups: [mxl.qvest-digital.com]
     resources: [mxlnodes/status]
     verbs: [get, patch, update]

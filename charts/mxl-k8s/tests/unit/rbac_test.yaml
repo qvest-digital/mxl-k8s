@@ -128,7 +128,7 @@ tests:
             resources: [nodes]
             verbs: [get, list, watch]
 
-  - it: operator keeps an MxlNode for every Node and writes its status
+  - it: operator keeps an MxlNode for every Node, deletes orphans and writes its status
     template: templates/rbac-operator.yaml
     documentIndex: 0
     asserts:
@@ -137,7 +137,7 @@ tests:
           content:
             apiGroups: [mxl.qvest-digital.com]
             resources: [mxlnodes]
-            verbs: [create, get, list, patch, update, watch]
+            verbs: [create, delete, get, list, patch, update, watch]
       - contains:
           path: rules
           content:

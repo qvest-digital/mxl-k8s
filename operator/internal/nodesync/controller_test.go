@@ -126,13 +126,38 @@ func TestReconcile_RecreatesAnMxlNodeDeletedByHand(t *testing.T) {
 	get(t, c, "n1")
 }
 
-func TestReconcile_NoNodeWritesNothing(t *testing.T) {
+func TestReconcile_NoNodeNoMxlNode_WritesNothing(t *testing.T) {
 	c := newClient()
 	reconcile(t, c, "n1")
 
 	var mn mxlv1alpha1.MxlNode
 	err := c.Get(context.Background(), types.NamespacedName{Name: "n1"}, &mn)
-	assert.True(t, apierrors.IsNotFound(err), "garbage collection, not the operator, removes a departed node's MxlNode")
+	assert.True(t, apierrors.IsNotFound(err))
+}
+
+// Garbage collection reaches an MxlNode only through its owner
+// reference. One without it (an orphaning delete of the Node, a restore,
+// a hand-made one) would otherwise keep its node from ever departing.
+func TestReconcile_DeletesATypeNodeMxlNodeWhoseNodeIsAbsent(t *testing.T) {
+	c := newClient(&mxlv1alpha1.MxlNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "n1"},
+		Spec:       mxlv1alpha1.MxlNodeSpec{Type: mxlv1alpha1.MxlNodeTypeNode},
+	})
+	reconcile(t, c, "n1")
+
+	var mn mxlv1alpha1.MxlNode
+	err := c.Get(context.Background(), types.NamespacedName{Name: "n1"}, &mn)
+	assert.True(t, apierrors.IsNotFound(err), "got %v", err)
+}
+
+// A node of another type has no Node to be absent.
+func TestReconcile_KeepsAnMxlNodeOfAnotherTypeWithoutANode(t *testing.T) {
+	c := newClient(&mxlv1alpha1.MxlNode{
+		ObjectMeta: metav1.ObjectMeta{Name: "st-host"},
+		Spec:       mxlv1alpha1.MxlNodeSpec{Type: "SatelliteHost"},
+	})
+	reconcile(t, c, "st-host")
+	get(t, c, "st-host")
 }
 
 func TestReconcile_LeavesAnotherTypeAlone(t *testing.T) {

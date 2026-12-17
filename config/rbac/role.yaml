@@ -57,6 +57,7 @@ rules:
   - mxl.qvest-digital.com
   resources:
   - mxlflowmirrors
+  - mxlnodes
   verbs:
   - create
   - delete
@@ -86,17 +87,6 @@ rules:
   - mxlnodecapabilities/status
   verbs:
   - get
-- apiGroups:
-  - mxl.qvest-digital.com
-  resources:
-  - mxlnodes
-  verbs:
-  - create
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - mxl.qvest-digital.com
   resources:
