@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -155,24 +156,40 @@ func TestReconcile_DeletesATypeNodeMxlNodeWhoseNodeIsAbsent(t *testing.T) {
 func TestReconcile_KeepsAnMxlNodeOfAnotherTypeWithoutANode(t *testing.T) {
 	c := newClient(&mxlv1alpha1.MxlNode{
 		ObjectMeta: metav1.ObjectMeta{Name: "st-host"},
-		Spec:       mxlv1alpha1.MxlNodeSpec{Type: "SatelliteHost"},
+		Spec: mxlv1alpha1.MxlNodeSpec{
+			Type:      mxlv1alpha1.MxlNodeTypeSatelliteHost,
+			Satellite: &mxlv1alpha1.MxlNodeSatellite{},
+		},
 	})
 	reconcile(t, c, "st-host")
 	get(t, c, "st-host")
 }
 
-func TestReconcile_LeavesAnotherTypeAlone(t *testing.T) {
+// A Node named like an MxlNode of another type has no MxlNode of its
+// own. The other one stands for a node that exists, so it keeps its
+// labels and status, and the Node is reported rather than silently
+// left out of every domain.
+func TestReconcile_LeavesAnotherTypeAloneAndReportsTheNode(t *testing.T) {
 	other := &mxlv1alpha1.MxlNode{
-		ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{"mine": "yes"}},
-		Spec:       mxlv1alpha1.MxlNodeSpec{Type: "SatelliteHost"},
+		ObjectMeta: metav1.ObjectMeta{Name: "st-n1", Labels: map[string]string{"mine": "yes"}},
+		Spec: mxlv1alpha1.MxlNodeSpec{
+			Type:      mxlv1alpha1.MxlNodeTypeSatelliteHost,
+			Satellite: &mxlv1alpha1.MxlNodeSatellite{},
+		},
 	}
-	c := newClient(node("n1", "uid-1", map[string]string{"zone": "a"}, corev1.ConditionTrue), other)
-	reconcile(t, c, "n1")
+	c := newClient(node("st-n1", "uid-1", map[string]string{"zone": "a"}, corev1.ConditionTrue), other)
+	rec := record.NewFakeRecorder(4)
+	_, err := (&Reconciler{Client: c, Recorder: rec}).Reconcile(context.Background(),
+		ctrl.Request{NamespacedName: types.NamespacedName{Name: "st-n1"}})
+	require.NoError(t, err)
 
-	mn := get(t, c, "n1")
+	mn := get(t, c, "st-n1")
+	assert.Equal(t, mxlv1alpha1.MxlNodeTypeSatelliteHost, mn.Spec.Type)
 	assert.Equal(t, map[string]string{"mine": "yes"}, mn.Labels)
 	assert.Empty(t, mn.OwnerReferences)
 	assert.Empty(t, mn.Status.Conditions)
+	require.Len(t, rec.Events, 1)
+	assert.Equal(t, "Warning MxlNodeNameTaken MxlNode st-n1 has type SatelliteHost, so mxl-k8s cannot represent this Node", <-rec.Events)
 }
 
 // The MxlNode create event starts a pass that reads the MxlNode from the
