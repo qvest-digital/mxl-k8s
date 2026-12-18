@@ -52,7 +52,7 @@ prerequisite, not a suggestion.
 
 ### The Kubernetes cluster
 
-- Kubernetes v1.28 or later (the Helm chart's `kubeVersion`).
+- Kubernetes v1.30 or later (the Helm chart's `kubeVersion`).
 - Admission / Pod Security policy permits, on the pods that opt
   into MXL, all of: `hostPath` volumes, `IPC_LOCK` and
   `SYS_RESOURCE` capabilities, and `hostNetwork: true` for the
