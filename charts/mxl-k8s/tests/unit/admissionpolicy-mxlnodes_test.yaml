@@ -1,0 +1,74 @@
+suite: admission policy for MxlNodes
+templates:
+  - templates/admissionpolicy-mxlnodes.yaml
+release:
+  name: mxl-k8s
+  namespace: mxl-system
+tests:
+  # The policy names the operator by its service-account username, so
+  # a renamed service account or a moved namespace must reach it, or
+  # the operator itself is refused every MxlNode it writes.
+  - it: lets the operator's service account write type Node
+    asserts:
+      - hasDocuments:
+          count: 2
+      - isKind:
+          of: ValidatingAdmissionPolicy
+        documentIndex: 0
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "'system:serviceaccount:mxl-system:mxl-k8s-operator'"
+        documentIndex: 0
+      - isKind:
+          of: ValidatingAdmissionPolicyBinding
+        documentIndex: 1
+      - equal:
+          path: spec.policyName
+          value: mxl-k8s-mxlnodes
+        documentIndex: 1
+      - equal:
+          path: spec.validationActions
+          value: [Deny]
+        documentIndex: 1
+
+  - it: follows a renamed service account and namespace
+    set:
+      namespace.name: mxl
+      operator.serviceAccount.name: custom-operator
+    asserts:
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "'system:serviceaccount:mxl:custom-operator'"
+        documentIndex: 0
+
+  # Garbage collection deletes an MxlNode with its Node and strips its
+  # owner reference on an orphaning delete; refusing it would keep a
+  # departed node forever.
+  - it: lets garbage collection through
+    asserts:
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "'system:serviceaccount:kube-system:generic-garbage-collector'"
+        documentIndex: 0
+      - matchRegex:
+          path: spec.validations[0].expression
+          pattern: "'system:kube-controller-manager'"
+        documentIndex: 0
+
+  - it: covers the status subresource and deletion
+    asserts:
+      - contains:
+          path: spec.matchConstraints.resourceRules[0].resources
+          content: mxlnodes/status
+        documentIndex: 0
+      - contains:
+          path: spec.matchConstraints.resourceRules[0].operations
+          content: DELETE
+        documentIndex: 0
+
+  - it: is not rendered without the operator
+    set:
+      operator.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0

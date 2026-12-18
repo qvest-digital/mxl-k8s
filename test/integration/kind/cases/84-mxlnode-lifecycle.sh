@@ -13,12 +13,12 @@
 #   2. An MxlNode that garbage collection cannot reach is deleted by the
 #      operator once its Node is gone. `kubectl delete node
 #      --cascade=orphan` strips the owner reference from it, and so does
-#      restoring one from a backup or writing it by hand.
-#   3. Only a type Node is the operator's to delete. A type with no
-#      Node behind it, such as a host that is not in the cluster, has
-#      none to be absent and must survive without one. Type Node is the
-#      only type there is, so that half of the rule is pinned by the
-#      operator's unit tests until a second type can be created here.
+#      restoring one from a backup.
+#   3. Only the operator writes a type Node, so none can be made by hand
+#      for a Node that does not exist, nor relabelled away from its Node.
+#      Garbage collection still reaches it, which 1 and 2 rely on.
+#   4. Only a type Node is the operator's to delete. A satellite type
+#      has no Node behind it to be absent and must survive without one.
 #
 # The Nodes here are API objects with no kubelet behind them, so no
 # worker is stopped. They are tainted so no DaemonSet pod is scheduled
@@ -35,10 +35,11 @@ SYNC_TIMEOUT_SECS="${SYNC_TIMEOUT_SECS:-60}"
 
 node=mxln-lifecycle-node
 handmade=mxln-lifecycle-handmade
+satellite=st-mxln-lifecycle-host
 
 cleanup() {
   "${KUBECTL[@]}" delete "node/${node}" --ignore-not-found --wait=false >/dev/null 2>&1
-  "${KUBECTL[@]}" delete "mxlnode/${node}" "mxlnode/${handmade}" --ignore-not-found --wait=false >/dev/null 2>&1
+  "${KUBECTL[@]}" delete "mxlnode/${satellite}" --ignore-not-found --wait=false >/dev/null 2>&1
   return 0
 }
 trap cleanup EXIT
@@ -109,13 +110,49 @@ wait_for "MxlNode/${node} was not created again" exists "mxlnode/${node}"
 wait_for "MxlNode/${node} outlived a Node deleted with --cascade=orphan" gone "mxlnode/${node}"
 echo "   a Node deleted with --cascade=orphan takes its MxlNode with it"
 
-"${KUBECTL[@]}" apply -f - >/dev/null <<EOF || fail "could not create MxlNode/${handmade}"
-apiVersion: mxl.qvest-digital.com/v1alpha1
+echo "-> only the operator writes a type Node"
+handmade_manifest="apiVersion: mxl.qvest-digital.com/v1alpha1
 kind: MxlNode
 metadata:
   name: ${handmade}
 spec:
-  type: Node
+  type: Node"
+if out="$(printf '%s\n' "$handmade_manifest" | "${KUBECTL[@]}" create -f - 2>&1)"; then
+  "${KUBECTL[@]}" delete "mxlnode/${handmade}" --ignore-not-found --wait=false >/dev/null 2>&1
+  fail "a hand-made MxlNode/${handmade} of type Node was admitted"
+fi
+case "$out" in
+  *"written by the mxl-k8s operator only"*) ;;
+  *) fail "MxlNode/${handmade} was refused for another reason: ${out}" ;;
+esac
+echo "   a hand-made type Node is refused"
+
+create_node
+wait_for "MxlNode/${node} was not created for the third Node" exists "mxlnode/${node}"
+wait_for "MxlNode/${node} did not copy the third Node's labels" label_is first
+if "${KUBECTL[@]}" label "mxlnode/${node}" mxllifecycle=hand --overwrite >/dev/null 2>&1; then
+  fail "a hand-made label on MxlNode/${node} was admitted"
+fi
+label_is first || fail "MxlNode/${node} took a refused label"
+echo "   a hand-made label on a type Node is refused"
+"${KUBECTL[@]}" delete "node/${node}" --wait=false >/dev/null || fail "could not delete Node/${node}"
+wait_for "MxlNode/${node} outlived its Node under the policy" gone "mxlnode/${node}"
+
+echo "-> a satellite type survives without a Node"
+"${KUBECTL[@]}" apply -f - >/dev/null <<EOF || fail "could not create MxlNode/${satellite}"
+apiVersion: mxl.qvest-digital.com/v1alpha1
+kind: MxlNode
+metadata:
+  name: ${satellite}
+spec:
+  type: SatelliteHost
+  satellite:
+    providers: [tcp]
 EOF
-wait_for "MxlNode/${handmade} of type Node with no Node was not deleted" gone "mxlnode/${handmade}"
-echo "   a hand-made type Node with no Node behind it is deleted"
+# Each write to it reaches the operator as a reconcile of the absent
+# Node of its name, the pass that deletes an orphaned type Node.
+"${KUBECTL[@]}" label "mxlnode/${satellite}" mxllifecycle=touched --overwrite >/dev/null \
+  || fail "could not relabel MxlNode/${satellite}"
+sleep 10
+exists "mxlnode/${satellite}" || fail "MxlNode/${satellite} of type SatelliteHost was deleted"
+echo "   a SatelliteHost with no Node behind it is kept"

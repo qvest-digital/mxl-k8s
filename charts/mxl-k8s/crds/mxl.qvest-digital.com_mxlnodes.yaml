@@ -23,6 +23,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.enrolment.state
+      name: Enrolment
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -30,10 +33,13 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          MxlNode is a node mxl-k8s moves flows to and from. A MxlNode can be kubernetes nodes from this cluster, or
-          external hosts and clusters. Other clusters appear as a singular node to this cluster. The MxlNode name is
-          used in other k8s objects (MxlFlow, MxlFlowMirror, MxlDomain, ...) and has to be unique. A node has departed
-          if both its MxlNode and a Kubernetes Node of the same name are gone.
+          MxlNode is a node mxl-k8s moves flows to and from: a Kubernetes Node
+          of this cluster, a host outside it, or another cluster, which appears
+          to this one as a single node. Its name is the node name every other
+          kind uses (MxlFlow, MxlFlowMirror, MxlDomain, ...), one namespace
+          across all types; the name of a satellite type starts with "st-". A
+          node has departed if both its MxlNode and a Kubernetes Node of the
+          same name are gone.
         properties:
           apiVersion:
             description: |-
@@ -55,10 +61,85 @@ spec:
           spec:
             description: MxlNodeSpec describes a node.
             properties:
+              satellite:
+                description: |-
+                  Satellite describes a node of a satellite type. Required for
+                  SatelliteHost and SatelliteCluster, refused for Node.
+                properties:
+                  cluster:
+                    description: |-
+                      Cluster describes the link to another cluster. Required for type
+                      SatelliteCluster, refused for the other types.
+                    properties:
+                      caPin:
+                        description: |-
+                          CAPin is the hash of the public key of the leader's certificate
+                          authority, as the leader publishes it in
+                          status.certificateAuthority.pin. Role Follower only, read until
+                          the enrolment is Enrolled.
+                        pattern: ^sha256:[0-9a-f]{64}$
+                        type: string
+                      role:
+                        description: Role is what this cluster is toward the peer.
+                        enum:
+                        - Leader
+                        - Follower
+                        type: string
+                      tokenSecretRef:
+                        description: |-
+                          TokenSecretRef names the Secret holding the enrolment token the
+                          leader issued. Role Follower only, read until the enrolment is
+                          Enrolled.
+                        properties:
+                          key:
+                            description: Key is the key within the Secret's data.
+                            type: string
+                          name:
+                            description: Name is the Secret's name.
+                            type: string
+                          namespace:
+                            description: Namespace is the Secret's namespace.
+                            type: string
+                        required:
+                        - key
+                        - name
+                        - namespace
+                        type: object
+                    required:
+                    - role
+                    type: object
+                    x-kubernetes-validations:
+                    - message: tokenSecretRef and caPin are only for role Follower
+                      rule: self.role == 'Follower' || (!has(self.tokenSecretRef)
+                        && !has(self.caPin))
+                  providers:
+                    description: |-
+                      Providers are the libmxl-fabrics providers admitted for mirrors to
+                      and from this node. Empty admits every provider the node reports.
+                    items:
+                      description: |-
+                        MxlFabricsProvider identifies a libmxl-fabrics provider. The string
+                        values match the names accepted by mxlFabricsProviderFromString.
+                      enum:
+                      - auto
+                      - tcp
+                      - verbs
+                      - efa
+                      - shm
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: set
+                    x-kubernetes-validations:
+                    - message: providers admits tcp, verbs and efa
+                      rule: self.all(p, p in ['tcp', 'verbs', 'efa'])
+                type: object
               type:
                 description: Type is what the node stands for. Immutable.
                 enum:
                 - Node
+                - SatelliteHost
+                - SatelliteCluster
                 type: string
                 x-kubernetes-validations:
                 - message: type is immutable
@@ -66,9 +147,66 @@ spec:
             required:
             - type
             type: object
+            x-kubernetes-validations:
+            - message: satellite is required for the satellite types and refused for
+                type Node
+              rule: 'self.type == ''Node'' ? !has(self.satellite) : has(self.satellite)'
+            - message: satellite.cluster is required for type SatelliteCluster and
+                refused for the other types
+              rule: 'self.type == ''SatelliteCluster'' ? has(self.satellite) && has(self.satellite.cluster)
+                : !has(self.satellite) || !has(self.satellite.cluster)'
           status:
             description: MxlNodeStatus reports the node's state.
             properties:
+              certificate:
+                description: |-
+                  Certificate reports the certificate a node of a satellite type
+                  currently uses.
+                properties:
+                  notAfter:
+                    description: NotAfter is when the certificate expires.
+                    format: date-time
+                    type: string
+                  serial:
+                    description: Serial is the certificate's serial number.
+                    type: string
+                type: object
+              certificateAuthority:
+                description: |-
+                  CertificateAuthority reports the authority that signs the
+                  certificate of a node of a satellite type.
+                properties:
+                  bundleRef:
+                    description: |-
+                      BundleRef names the ConfigMap or Secret holding the authority's
+                      certificate bundle.
+                    properties:
+                      key:
+                        description: Key is the key within the object's data.
+                        type: string
+                      kind:
+                        description: Kind is ConfigMap or Secret.
+                        enum:
+                        - ConfigMap
+                        - Secret
+                        type: string
+                      name:
+                        description: Name is the object's name.
+                        type: string
+                      namespace:
+                        description: Namespace is the object's namespace.
+                        type: string
+                    required:
+                    - key
+                    - kind
+                    - name
+                    - namespace
+                    type: object
+                  pin:
+                    description: Pin is the hash of the authority's public key.
+                    pattern: ^sha256:[0-9a-f]{64}$
+                    type: string
+                type: object
               conditions:
                 description: Conditions carries Ready.
                 items:
@@ -129,6 +267,42 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              enrolment:
+                description: Enrolment reports the enrolment of a node of a satellite
+                  type.
+                properties:
+                  state:
+                    description: State is where the enrolment stands.
+                    enum:
+                    - Pending
+                    - Enrolled
+                    - Expired
+                    type: string
+                  tokenExpiresAt:
+                    description: TokenExpiresAt is when the enrolment token stops
+                      being accepted.
+                    format: date-time
+                    type: string
+                  tokenSecretRef:
+                    description: |-
+                      TokenSecretRef names the Secret holding the enrolment token,
+                      never the token itself.
+                    properties:
+                      key:
+                        description: Key is the key within the Secret's data.
+                        type: string
+                      name:
+                        description: Name is the Secret's name.
+                        type: string
+                      namespace:
+                        description: Namespace is the Secret's namespace.
+                        type: string
+                    required:
+                    - key
+                    - name
+                    - namespace
+                    type: object
+                type: object
               lastSeen:
                 description: |-
                   LastSeen is when the node last reported itself. For type Node it
@@ -139,6 +313,9 @@ spec:
         required:
         - spec
         type: object
+        x-kubernetes-validations:
+        - message: the name of a satellite type starts with st-
+          rule: self.spec.type == 'Node' || self.metadata.name.startsWith('st-')
     served: true
     storage: true
     subresources:

@@ -1,0 +1,49 @@
+{{- if .Values.operator.enabled }}
+{{- $operator := printf "system:serviceaccount:%s:%s" (include "mxlk8s.namespace" .) (include "mxlk8s.serviceAccountName" (dict "Context" . "component" "operator" "values" .Values.operator)) }}
+# An MxlNode of type Node stands for a Kubernetes Node: the operator
+# derives it from the Node, and every component judges the node's
+# labels, readiness and departure by it. Only the operator writes one,
+# its status included. Garbage collection deletes it with its Node and
+# strips its owner reference when the Node is deleted orphaning; it
+# acts as the controller-manager, under its per-controller identity or
+# the shared one. RBAC alone cannot tell the types apart.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Chart.Name }}-mxlnodes
+  labels:
+    {{- include "mxlk8s.componentLabels" (dict "Context" . "component" "operator") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [mxl.qvest-digital.com]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [mxlnodes, mxlnodes/status]
+  matchConditions:
+    - name: type-node
+      expression: >-
+        (object != null && object.spec.type == 'Node') ||
+        (oldObject != null && oldObject.spec.type == 'Node')
+  validations:
+    - expression: >-
+        request.userInfo.username in [
+          '{{ $operator }}',
+          'system:serviceaccount:kube-system:generic-garbage-collector',
+          'system:kube-controller-manager'
+        ]
+      messageExpression: >-
+        'an MxlNode of type Node is written by the mxl-k8s operator only, not by ' + request.userInfo.username
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Chart.Name }}-mxlnodes
+  labels:
+    {{- include "mxlk8s.componentLabels" (dict "Context" . "component" "operator") | nindent 4 }}
+spec:
+  policyName: {{ .Chart.Name }}-mxlnodes
+  validationActions: [Deny]
+{{- end }}

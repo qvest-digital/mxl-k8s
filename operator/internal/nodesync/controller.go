@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,7 +31,15 @@ import (
 // reference is gone (an orphaning delete, a restore, a hand-made one).
 type Reconciler struct {
 	client.Client
+
+	// Recorder reports a Node whose MxlNode name is taken by another
+	// type. Nil records nothing.
+	Recorder record.EventRecorder
 }
+
+// ReasonMxlNodeNameTaken is the event reason recorded on a Node whose
+// name an MxlNode of another type already carries.
+const ReasonMxlNodeNameTaken = "MxlNodeNameTaken"
 
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups=mxl.qvest-digital.com,resources=mxlnodes,verbs=create;delete;get;list;patch;update;watch
@@ -71,7 +80,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("get MxlNode: %w", err)
 	case mn.Spec.Type != mxlv1alpha1.MxlNodeTypeNode:
+		// The MxlNode already exists, but doesn't have the type Node
+		// which means it's not in control of this operator. According
+		// to spec (and CRD) this is a not allowed case.
 		l.Info("MxlNode of the Node's name has another type; leaving it alone", "type", mn.Spec.Type)
+		if r.Recorder != nil {
+			r.Recorder.Eventf(&node, corev1.EventTypeWarning, ReasonMxlNodeNameTaken,
+				"MxlNode %s has type %s and there is a new Node of the same name, this is an invalid configuration", mn.Name, mn.Spec.Type)
+		}
 		return ctrl.Result{}, nil
 	case mn.DeletionTimestamp != nil:
 		// Its deletion event brings the Node back here once it is gone.

@@ -14,7 +14,7 @@ component, showing the workflow rather than a labelled rectangle.
 | `MxlFlow` | Cluster | agent (on first appearance) | agent (`locations`), operator (everything else) | operator, gateway (source side), agent |
 | `Lease` (coordination.k8s.io, `mxl-system`) | Namespaced | agent | agent | operator, agent |
 | `MxlDomain` | Cluster (per domain) | user or chart (`domains`) | agent (its node's `nodes[]` entry), operator (`Materialised`) | operator, agent |
-| `MxlNode` | Cluster (per node) | operator (one per Node, owned by it) | operator (`Ready`, `lastSeen` from the Node) | operator, agent, gateway |
+| `MxlNode` | Cluster (per node) | type `Node`: operator only (one per Node, owned by it), enforced by a ValidatingAdmissionPolicy; satellite types (`SatelliteHost`, `SatelliteCluster`, named `st-...`): user | type `Node`: operator (`Ready`, `lastSeen` from the Node) | operator, agent, gateway |
 | `MxlNodeCapabilities` | Cluster (per-node) | gateway | gateway | operator (observe), gateway |
 
 The RBAC verbs that encode this table live in

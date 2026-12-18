@@ -145,7 +145,10 @@ type reconciler struct {
 // is among them only with mxlfs.
 func reconcilers(mgr ctrl.Manager, gcGrace time.Duration, mxlfs bool, setMirrorNS string, place placementFlags) []reconciler {
 	rs := []reconciler{
-		{"MxlNode", (&nodesync.Reconciler{Client: mgr.GetClient()}).SetupWithManager},
+		{"MxlNode", (&nodesync.Reconciler{
+			Client:   mgr.GetClient(),
+			Recorder: mgr.GetEventRecorderFor("mxlnode-controller"),
+		}).SetupWithManager},
 		{"MxlDomain", (&domain.Reconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager},
 		{"MxlFlow", (&flow.Reconciler{
 			Client:      mgr.GetClient(),

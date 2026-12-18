@@ -7,7 +7,7 @@ Kubernetes control plane for MXL (Media eXchange Layer). Installs the operator, 
 ## Prerequisites
 
 - Helm >= 3.14 (chart uses `values.schema.json`).
-- Kubernetes >= 1.28.
+- Kubernetes >= 1.30 (`ValidatingAdmissionPolicy` guards MxlNodes).
 - Kernel >= 5.17 on every node that runs the agent (`fanotify` with
   `FAN_REPORT_DFID_NAME`).
 - Prometheus Operator CRDs (`monitoring.coreos.com`) optional, only
@@ -247,7 +247,7 @@ operator:
 
 ## Requirements
 
-Kubernetes: `>=1.28-0`
+Kubernetes: `>=1.30-0`
 
 ## Values
 
