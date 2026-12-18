@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0-rc.70](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.69...v1.1.0-rc.70) (2026-12-18)
+
+
+### Features
+
+* **mxlnode:** allow satellite cluster/host configuration ([#515](https://github.com/qvest-digital/mxl-k8s/issues/515)) ([9ccad4a](https://github.com/qvest-digital/mxl-k8s/commit/9ccad4ae1552292116380b5e29cb180d1608e2cf))
+
+
+### Bug Fixes
+
+* **operator:** patch the MxlNode status instead of updating it ([#513](https://github.com/qvest-digital/mxl-k8s/issues/513)) ([5668b9f](https://github.com/qvest-digital/mxl-k8s/commit/5668b9fd9d9a92b03ac2748eb5d942ed4a07f34b))
+
 ## [1.1.0-rc.69](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.68...v1.1.0-rc.69) (2026-12-17)
 
 
