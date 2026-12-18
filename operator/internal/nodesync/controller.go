@@ -80,15 +80,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	case err != nil:
 		return ctrl.Result{}, fmt.Errorf("get MxlNode: %w", err)
 	case mn.Spec.Type != mxlv1alpha1.MxlNodeTypeNode:
-		// Names are one namespace across all types, so the Node cannot
-		// have an MxlNode of its own. The other one stays as it is: it
-		// stands for a node that exists, which must not depart, and
-		// overwriting it would carry the Node's labels and Ready into
-		// it.
+		// The MxlNode already exists, but doesn't have the type Node
+		// which means it's not in control of this operator. According
+		// to spec (and CRD) this is a not allowed case.
 		l.Info("MxlNode of the Node's name has another type; leaving it alone", "type", mn.Spec.Type)
 		if r.Recorder != nil {
 			r.Recorder.Eventf(&node, corev1.EventTypeWarning, ReasonMxlNodeNameTaken,
-				"MxlNode %s has type %s, so mxl-k8s cannot represent this Node", mn.Name, mn.Spec.Type)
+				"MxlNode %s has type %s and there is a new Node of the same name, this is an invalid configuration", mn.Name, mn.Spec.Type)
 		}
 		return ctrl.Result{}, nil
 	case mn.DeletionTimestamp != nil:

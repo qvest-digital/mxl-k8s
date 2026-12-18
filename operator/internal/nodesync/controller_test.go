@@ -189,7 +189,7 @@ func TestReconcile_LeavesAnotherTypeAloneAndReportsTheNode(t *testing.T) {
 	assert.Empty(t, mn.OwnerReferences)
 	assert.Empty(t, mn.Status.Conditions)
 	require.Len(t, rec.Events, 1)
-	assert.Equal(t, "Warning MxlNodeNameTaken MxlNode st-n1 has type SatelliteHost, so mxl-k8s cannot represent this Node", <-rec.Events)
+	assert.Equal(t, "Warning MxlNodeNameTaken MxlNode st-n1 has type SatelliteHost and there is a new Node of the same name, this is an invalid configuration", <-rec.Events)
 }
 
 // The MxlNode create event starts a pass that reads the MxlNode from the
