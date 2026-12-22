@@ -66,11 +66,17 @@ domains:
     label: ""
     # -- domain_def.json description.
     description: ""
+    # @schema
+    # type: object
+    # @schema
     # -- domain_def.json tags, each an array of strings.
     tags: {}
     # -- Ring depth libmxl gives new flows, written to options.json
     # (e.g. "2s"). Empty leaves options.json alone.
     historyDuration: ""
+    # @schema
+    # type: object
+    # @schema
     # -- Nodes the domain is materialised on. Empty is every agent
     # node.
     nodeSelector: {}
@@ -165,12 +171,12 @@ mxlfs:
         # different ones it leaves the option out and the agent records a
         # MxlfsNumaNodeUnresolved warning event on the Node, except on a
         # host of one NUMA node, where every page is on that node anyway.
-        # The value is a string: pass a node on the command line with
-        # --set-string, since --set makes a number the schema refuses. An
-        # mxlfs module without the option, or one that finds no memory on
-        # the node, refuses a mount that names it; the agent then mounts
-        # the domain without numa_node= and records a MxlfsNumaNodeRefused
-        # warning event on the Node. Empty is auto.
+        # The value is a string: on the command line, pass a node with
+        # helm's --set-string, since --set makes a number the schema
+        # refuses. An mxlfs module without the option, or one that finds
+        # no memory on the node, refuses a mount that names it; the agent
+        # then mounts the domain without numa_node= and records a
+        # MxlfsNumaNodeRefused warning event on the Node. Empty is auto.
         # @schema
         # type: string
         # pattern: ^$|^auto$|^[0-9]+$

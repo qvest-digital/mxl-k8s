@@ -63,7 +63,7 @@
               "type": "boolean"
             },
             "runAsNonRoot": {
-              "default": "false",
+              "default": false,
               "description": "fanotify on /run/mxl/domain reads host inodes, so the agent currently runs as root. PSA-restricted environments cannot host the agent without a policy exception.",
               "required": [],
               "title": "runAsNonRoot"
@@ -231,13 +231,13 @@
               "title": "healthProbeBindAddress"
             },
             "intentApiBurst": {
-              "default": "100",
+              "default": 100,
               "description": "Client-side burst above intentApiQps.",
               "required": [],
               "title": "intentApiBurst"
             },
             "intentApiQps": {
-              "default": "50",
+              "default": 50,
               "description": "Client-side request rate of a second API client, which serves pod lookups and on-demand mirrors: what a reader's open, or its wait on a missing flow, asks of the API server. Its limit is its own, so readers asking for many flows do not spend the rate flow publishing and Lease renewal run on.",
               "required": [],
               "title": "intentApiQps"
@@ -278,13 +278,13 @@
               "title": "intentSocket"
             },
             "kubeApiBurst": {
-              "default": "100",
+              "default": 100,
               "description": "Client-side burst above kubeApiQps. 0 leaves the client-go default in place.",
               "required": [],
               "title": "kubeApiBurst"
             },
             "kubeApiQps": {
-              "default": "50",
+              "default": 50,
               "description": "Client-side request rate to the API server. A node holding many flows spends one Get and one Update per flow per renewal pass; at the client-go default of 5 the loop blocks rather than fails, stretching past the Lease duration it exists to keep fresh. 0 leaves the client-go default in place.",
               "required": [],
               "title": "kubeApiQps"
@@ -355,7 +355,7 @@
           "type": "object"
         },
         "hostPID": {
-          "default": "true",
+          "default": true,
           "description": "Run the agent in the host PID namespace. Required for the intent socket's SO_PEERCRED-based pod identification: without it the connecting consumer pod's PID is not visible to the agent and the on-demand mirror materialization path silently fails. mxlfs.enabled requires it.",
           "required": [],
           "title": "hostPID"
@@ -475,7 +475,7 @@
                   "type": "boolean"
                 },
                 "port": {
-                  "default": "8080",
+                  "default": 8080,
                   "description": " minimum: 1 maximum: 65535 @schema",
                   "maximum": 65535,
                   "minimum": 1,
@@ -770,7 +770,7 @@
         "preDeleteDomainWipe": {
           "properties": {
             "enabled": {
-              "default": "true",
+              "default": true,
               "description": "Wipe stale .mxl-flow directories under gateway.flags.domainPath during helm uninstall, closing the cold-reinstall lifecycle bug where surviving hostPath state from a prior install causes the agent classifier to default the dirs to Origin on the next install (ghost source-side initiator).  Set to false if either applies:   - producers (libmxl writers) are still mmap-attached to files     under domainPath at uninstall time. rm -rf does not crash     producers (mmap regions survive unlink), but their writes     are orphaned from any new consumer. Drain producers first,     then uninstall.   - host state under domainPath is intentionally reused across     chart reinstalls (advanced; expect to clean up manually to     avoid the ghost-initiator bug).",
               "required": [],
               "title": "enabled"
@@ -788,7 +788,7 @@
               "title": "image"
             },
             "nodeCount": {
-              "default": "1",
+              "default": 1,
               "description": "Effective node count for the agent DaemonSet. An under-set value yields a partial wipe; the nodecount-guard init-container fails the chart with a clear error in that case.",
               "minimum": 1,
               "required": [],
@@ -800,7 +800,7 @@
               "title": "podSecurityContext"
             },
             "timeoutSeconds": {
-              "default": "120",
+              "default": 120,
               "description": "Per-pod completion timeout.",
               "minimum": 1,
               "required": [],
@@ -855,7 +855,7 @@
           "title": "datasourceUid"
         },
         "enabled": {
-          "default": "false",
+          "default": false,
           "description": "Ship the bundled dashboards.",
           "required": [],
           "title": "enabled"
@@ -1007,7 +1007,7 @@
           "type": "object"
         },
         "enabled": {
-          "default": "false",
+          "default": false,
           "description": "Deploy the exporter DaemonSet.",
           "required": [],
           "title": "enabled"
@@ -1199,7 +1199,7 @@
                   "type": "boolean"
                 },
                 "port": {
-                  "default": "8080",
+                  "default": 8080,
                   "description": " minimum: 1 maximum: 65535 @schema",
                   "maximum": 65535,
                   "minimum": 1,
@@ -1227,7 +1227,7 @@
             "serviceMonitor": {
               "properties": {
                 "enabled": {
-                  "default": "false",
+                  "default": false,
                   "description": "Create a ServiceMonitor. Requires the monitoring.coreos.com CRDs to be installed cluster-wide.",
                   "required": [],
                   "title": "enabled"
@@ -1283,7 +1283,7 @@
         "mirrorHeartbeats": {
           "properties": {
             "enabled": {
-              "default": "true",
+              "default": true,
               "description": "Publish mxl_mirror_heartbeat_age_seconds from the heartbeat Leases the gateways renew in the release namespace: seconds since each mirror side last made progress, reported by the exporter on the node of the gateway serving that side. Disabling it drops the metric and the exporter's read access to those Leases. Where the exporter cannot read them, as with rbac.create=false and no grant of its own, the metric stays empty and the rest is served.",
               "required": [],
               "title": "enabled"
@@ -1442,7 +1442,7 @@
         "topology": {
           "properties": {
             "enabled": {
-              "default": "true",
+              "default": true,
               "description": "Publish mxl_flow_location_info from the MxlFlow CRs. That is what names the producing node (phase Origin), so dashboards do not need media functions to label themselves. Disabling it drops the metric and the exporter's API access to MxlFlow.",
               "required": [],
               "title": "enabled"
@@ -1714,13 +1714,13 @@
               "title": "healthProbeBindAddress"
             },
             "kubeApiBurst": {
-              "default": "100",
+              "default": 100,
               "description": "Client-side burst above kubeApiQps. 0 leaves the client-go default in place.",
               "required": [],
               "title": "kubeApiBurst"
             },
             "kubeApiQps": {
-              "default": "50",
+              "default": 50,
               "description": "Client-side request rate to the API server. A node holding many flows spends one Get and one Update per flow per renewal pass; at the client-go default of 5 the loop blocks rather than fails, stretching past the Lease duration it exists to keep fresh. 0 leaves the client-go default in place.",
               "required": [],
               "title": "kubeApiQps"
@@ -1775,7 +1775,7 @@
               "title": "rdmaEnumerationGrace"
             },
             "rdmaEnumerationLiveness": {
-              "default": "false",
+              "default": false,
               "description": "Fail the liveness probe while the host exposes RDMA devices that no enumerated provider accounts for. libfabric fixes a provider's device list at the first enumeration, so a gateway that started before the hardware was usable never revisits it and only a restart does. Off by default: a node whose devices the built providers cannot drive reports the same discrepancy, and there a restart loops instead of recovering. The RDMADevicesEnumerated condition reports the state either way.",
               "required": [],
               "title": "rdmaEnumerationLiveness"
@@ -1810,7 +1810,7 @@
           "type": "object"
         },
         "hostNetwork": {
-          "default": "true",
+          "default": true,
           "description": "hostNetwork is required because the libmxl-fabrics TargetInfo embeds the host:port a peer dials; a CNI overlay IP would not be reachable cross-node.",
           "required": [],
           "title": "hostNetwork"
@@ -1937,7 +1937,7 @@
                   "type": "boolean"
                 },
                 "port": {
-                  "default": "8080",
+                  "default": 8080,
                   "description": " minimum: 1 maximum: 65535 @schema",
                   "maximum": 65535,
                   "minimum": 1,
@@ -2046,7 +2046,7 @@
         "rdma": {
           "properties": {
             "enabled": {
-              "default": "false",
+              "default": false,
               "description": "Add the capability the verbs/efa providers need: IPC_LOCK, which exempts their memory registrations from RLIMIT_MEMLOCK.",
               "required": [],
               "title": "enabled"
@@ -2076,7 +2076,7 @@
               "title": "infinibandHostPathType"
             },
             "mountInfiniband": {
-              "default": "true",
+              "default": true,
               "description": "Bind-mount the host's InfiniBand device directory into the gateway. Only consulted when rdma.enabled is set. A bind mount alone does not pass the cgroup-v2 device controller, so a node whose devices come from a device plugin wants this off and `resourceName` set instead.",
               "required": [],
               "title": "mountInfiniband"
@@ -2304,9 +2304,6 @@
                         "anyOf": [
                           {
                             "type": "string"
-                          },
-                          {
-                            "type": "string"
                           }
                         ],
                         "required": []
@@ -2419,9 +2416,6 @@
                     "providers": {
                       "items": {
                         "anyOf": [
-                          {
-                            "type": "string"
-                          },
                           {
                             "type": "string"
                           }
@@ -2588,7 +2582,7 @@
             "metrics": {
               "properties": {
                 "enabled": {
-                  "default": "false",
+                  "default": false,
                   "description": "Export the NUMA counters of every mxlfs domain from the exporter, in every placement mode: the domain's and each flow ring's pages per NUMA node, allocations that fell back to another node, and the moves. Read on every exporter scan, never on a scrape. Needs an mxlfs module with the NUMA ioctls; with an older one the series are left out.",
                   "required": [],
                   "title": "enabled"
@@ -2664,7 +2658,7 @@
                   "properties": {
                     "default": {
                       "default": "auto",
-                      "description": "set makes a number the schema refuses. An mxlfs module without the option, or one that finds no memory on the node, refuses a mount that names it; the agent then mounts the domain without numa_node= and records a MxlfsNumaNodeRefused warning event on the Node. Empty is auto. @schema type: string pattern: ^$|^auto$|^[0-9]+$ @schema",
+                      "description": "node mode's numa_node=: a NUMA node, or auto for the node every RDMA device of the node reports (/sys/class/infiniband/*/device/numa_node). auto resolves once, when the agent starts; when the devices report no node or different ones it leaves the option out and the agent records a MxlfsNumaNodeUnresolved warning event on the Node, except on a host of one NUMA node, where every page is on that node anyway. The value is a string: on the command line, pass a node with helm's --set-string, since --set makes a number the schema refuses. An mxlfs module without the option, or one that finds no memory on the node, refuses a mount that names it; the agent then mounts the domain without numa_node= and records a MxlfsNumaNodeRefused warning event on the Node. Empty is auto. @schema type: string pattern: ^$|^auto$|^[0-9]+$ @schema",
                       "pattern": "^$|^auto$|^[0-9]+$",
                       "title": "default",
                       "type": "string"
@@ -2873,7 +2867,7 @@
               "title": "healthProbeBindAddress"
             },
             "leaderElect": {
-              "default": "false",
+              "default": false,
               "description": "Enable leader election. Required for replicaCount \u003e 1.",
               "required": [],
               "title": "leaderElect"
@@ -3049,7 +3043,7 @@
                   "type": "boolean"
                 },
                 "port": {
-                  "default": "8080",
+                  "default": 8080,
                   "description": " minimum: 1 maximum: 65535 @schema",
                   "maximum": 65535,
                   "minimum": 1,
@@ -3077,7 +3071,7 @@
             "serviceMonitor": {
               "properties": {
                 "enabled": {
-                  "default": "false",
+                  "default": false,
                   "description": "Render a Prometheus Operator ServiceMonitor. Requires the monitoring.coreos.com CRDs to be installed cluster-wide.",
                   "required": [],
                   "title": "enabled"
@@ -3148,7 +3142,7 @@
               "type": "boolean"
             },
             "minAvailable": {
-              "default": "1",
+              "default": 1,
               "description": " minimum: 1 @schema",
               "minimum": 1,
               "required": [],
@@ -3212,7 +3206,7 @@
           "type": "object"
         },
         "replicaCount": {
-          "default": "1",
+          "default": 1,
           "description": " minimum: 1 @schema",
           "minimum": 1,
           "required": [],
