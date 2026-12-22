@@ -335,7 +335,17 @@ jobs:
           set -eu
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           tgz=$(ls /tmp/chart/mxl-k8s-*.tgz)
-          helm push "${tgz}" "oci://ghcr.io/${owner}/mxl-k8s/charts"
+          # GHCR can answer "not found" when helm tags the manifest it
+          # has just pushed. Pushing the same package again is a no-op
+          # up to the tag.
+          for delay in 5 15 30 60 0; do
+            if helm push "${tgz}" "oci://ghcr.io/${owner}/mxl-k8s/charts"; then
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "::error::chart push failed 5 times"
+          exit 1
 
       # Append the bundled-component-versions table to either the
       # GitHub release notes (release_tag is set by the caller in
