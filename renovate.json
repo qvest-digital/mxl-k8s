@@ -12,6 +12,16 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Chart version hack/kind-up.sh installs the monitoring stack at, written as a shell default. A # renovate: marker sits on the line above.",
+      "managerFilePatterns": [
+        "/^hack/kind-up\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) registryUrl=(?<registryUrl>\\S+)\\n\\w+=\"\\$\\{\\w+:-(?<currentValue>[^}\\s]+)\\}\""
+      ]
+    },
+    {
+      "customType": "regex",
       "description": "Track CI/build tool versions pinned in workflow env blocks and the Makefile via inline `# renovate:` markers (helm, helm-unittest, helm-schema, helm-docs, kubeconform, yq, gotestsum, controller-tools, mockery). The marker sits on the line directly above the value; the value line may be a workflow `KEY: value` or a Makefile `KEY ?= value`.",
       "managerFilePatterns": [
         "/^\\.github/workflows/chart\\.yml$/",
