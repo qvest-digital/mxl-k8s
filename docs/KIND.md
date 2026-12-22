@@ -168,9 +168,11 @@ To skip the local build and use a CI-published image instead, pass
 the image tag:
 
 ```sh
-make kind-up BUILD=v1.0.0-rc.3
 make kind-up BUILD=sha-abc1234
 ```
+
+A release tag does not work here: releases do not publish the
+`demo-tools` image.
 
 `kind-up.sh` resolves every component to
 `ghcr.io/qvest-digital/mxl-k8s/<component>:<BUILD>`, pulls it,

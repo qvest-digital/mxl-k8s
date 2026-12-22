@@ -232,7 +232,6 @@ mocks-check: mocks
 #                        every component, kind-load it, and install
 #                        the chart with --set <comp>.image.tag=<tag>.
 #   e.g. `make kind-up BUILD=sha-abc1234`
-#        `make kind-up BUILD=v1.0.0-rc.3`
 
 KIND_CLUSTER ?= mxl-k8s-demo
 # Container runtime: "docker" (default) or "podman".

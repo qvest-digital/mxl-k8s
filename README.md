@@ -116,11 +116,13 @@ The control plane (operator, agent, gateway, CRDs, RBAC) ships as a
 Helm chart at
 `oci://ghcr.io/qvest-digital/mxl-k8s/charts/mxl-k8s`.
 
+<!-- x-release-please-start-version -->
 ```sh
 helm install mxl oci://ghcr.io/qvest-digital/mxl-k8s/charts/mxl-k8s \
-  --version 1.0.0-rc.13 \
+  --version 1.1.0-rc.69 \
   --namespace mxl-system --create-namespace
 ```
+<!-- x-release-please-end -->
 
 FluxCD users point an `OCI`-typed `HelmRepository` at the same URL.
 See [`charts/mxl-k8s/README.md`](charts/mxl-k8s/README.md) for the
