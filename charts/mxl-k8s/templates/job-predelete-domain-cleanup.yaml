@@ -107,14 +107,19 @@ spec:
               # writer can attach in between.
               for dir in "$DOMAIN_PATH"/*.mxl-flow; do
                 [ -f "$dir/data" ] || continue
-                if flock -x -n "$dir/data" rm -rf "$dir"; then
-                  echo "removed $dir"
-                elif [ -d "$dir" ] && flock -x -n "$dir/data" true; then
-                  echo "FATAL: cannot remove $dir"
+                # flock fails alike on a held lock and on a file it
+                # cannot open.
+                if ! (: < "$dir/data") && [ -e "$dir/data" ]; then
+                  echo "FATAL: cannot open $dir/data"
                   exit 1
-                else
-                  echo "kept $dir: a writer is attached"
                 fi
+                rc=0
+                flock -x -n "$dir/data" sh -c 'rm -rf "$1" || exit 2' sh "$dir" || rc=$?
+                case $rc in
+                  0) echo "removed $dir" ;;
+                  2) echo "FATAL: cannot remove $dir"; exit 1 ;;
+                  *) echo "kept $dir: a writer is attached" ;;
+                esac
               done
           volumeMounts:
             - name: domain

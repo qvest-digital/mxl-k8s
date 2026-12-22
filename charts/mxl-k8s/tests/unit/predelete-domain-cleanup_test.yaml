@@ -66,7 +66,7 @@ tests:
           pattern: 'for dir in "\$DOMAIN_PATH"/\*\.mxl-flow; do'
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'flock -x -n "\$dir/data" rm -rf "\$dir"'
+          pattern: 'flock -x -n "\$dir/data" sh -c .rm -rf "\$1" \|\| exit 2'
       - equal:
           path: spec.template.spec.containers[0].env[0].name
           value: DOMAIN_PATH

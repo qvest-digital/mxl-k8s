@@ -771,7 +771,7 @@
           "properties": {
             "enabled": {
               "default": true,
-              "description": "Remove the flow directories left under gateway.flags.domainPath during helm uninstall. A flow a libmxl writer is still attached to is kept. Other domains are not touched. Without this, leftover directories stay on the node, and in memory where the domain is a tmpfs, until a gateway runs there again and reclaims them (gateway.flags.domainGcInterval).  The guard lists nodes while nodeCount is 1, and the uninstall fails if it cannot. With rbac.create=false, grant get and list on nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set nodeCount above 1, or disable this.",
+              "description": "Remove the flow directories left under gateway.flags.domainPath during helm uninstall. A flow a libmxl writer is still attached to is kept. Other domains are not touched. Without this, leftover directories stay on the node, and in memory where the domain is a tmpfs. A gateway that runs there again reclaims those its own user owns (gateway.flags.domainGcInterval), not those of a producer that ran as another user.  The guard lists nodes while nodeCount is 1, and the uninstall fails if it cannot. With rbac.create=false, grant get and list on nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set nodeCount above 1, or disable this.",
               "required": [],
               "title": "enabled"
             },
