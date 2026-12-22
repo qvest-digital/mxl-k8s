@@ -36,7 +36,6 @@
         "/charts/mxl-k8s/README.md",
         "/charts/mxl-k8s/README.md.gotmpl",
         "/README.md",
-        "/docs/KIND.md",
         "/docs/USAGE.md"
       ]
     }
