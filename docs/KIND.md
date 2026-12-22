@@ -167,10 +167,12 @@ kind-loaded image without any rewrite.
 To skip the local build and use a CI-published image instead, pass
 the image tag:
 
+<!-- x-release-please-start-version -->
 ```sh
-make kind-up BUILD=v1.0.0-rc.3
+make kind-up BUILD=v1.1.0-rc.69
 make kind-up BUILD=sha-abc1234
 ```
+<!-- x-release-please-end -->
 
 `kind-up.sh` resolves every component to
 `ghcr.io/qvest-digital/mxl-k8s/<component>:<BUILD>`, pulls it,

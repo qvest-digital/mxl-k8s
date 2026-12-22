@@ -34,7 +34,10 @@
       "extra-files": [
         { "type": "generic", "path": "/charts/mxl-k8s/Chart.yaml" },
         "/charts/mxl-k8s/README.md",
-        "/charts/mxl-k8s/README.md.gotmpl"
+        "/charts/mxl-k8s/README.md.gotmpl",
+        "/README.md",
+        "/docs/KIND.md",
+        "/docs/USAGE.md"
       ]
     }
   },

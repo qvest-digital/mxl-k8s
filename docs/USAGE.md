@@ -89,11 +89,13 @@ prerequisite, not a suggestion.
 The control plane (operator, agent, gateway, CRDs, RBAC) is one
 Helm chart published as an OCI artefact:
 
+<!-- x-release-please-start-version -->
 ```sh
 helm install mxl oci://ghcr.io/qvest-digital/mxl-k8s/charts/mxl-k8s \
-  --version 1.1.0-rc.24 \
+  --version 1.1.0-rc.69 \
   --namespace mxl-system --create-namespace
 ```
+<!-- x-release-please-end -->
 
 That installs:
 
@@ -305,7 +307,7 @@ cluster runs, copies it out of an `initContainer` instead:
 spec:
   initContainers:
     - name: install-intent-shim
-      image: ghcr.io/qvest-digital/mxl-k8s/shim:v1.1.0-rc.24
+      image: ghcr.io/qvest-digital/mxl-k8s/shim:v1.1.0-rc.69 # x-release-please-version
       volumeMounts:
         - name: intent-shim
           mountPath: /shared
