@@ -58,15 +58,15 @@ tests:
           path: spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution[0].labelSelector.matchLabels["app.kubernetes.io/component"]
           value: predelete-domain-cleanup
 
-  - it: removes only .mxl-flow children under domainPath
+  - it: removes only the flow directories no writer is attached to
     template: templates/job-predelete-domain-cleanup.yaml
     asserts:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: '-mindepth 1 -maxdepth 1 -type d -name "\.mxl-flow"'
+          pattern: 'for dir in "\$DOMAIN_PATH"/\*\.mxl-flow; do'
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
-          pattern: 'xargs -0 -r rm -rf'
+          pattern: 'flock -x -n "\$dir/data" rm -rf "\$dir"'
       - equal:
           path: spec.template.spec.containers[0].env[0].name
           value: DOMAIN_PATH
@@ -113,6 +113,11 @@ tests:
       - matchRegex:
           path: spec.template.spec.initContainers[0].command[2]
           pattern: 'FATAL: cleanup\.preDeleteDomainWipe\.nodeCount=1'
+      # A pipe hides a failed kubectl, and the guard then lets a
+      # partial wipe through.
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: 'kubectl get nodes[^\n]*\|'
       - equal:
           path: spec.template.spec.initContainers[0].env[0].name
           value: NODE_SELECTOR
