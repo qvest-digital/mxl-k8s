@@ -69,14 +69,23 @@ spec:
             - -c
             - |
               set -eu
-              if [ -z "$NODE_SELECTOR" ]; then
-                schedulable=$(kubectl get nodes -o name | wc -l)
-              else
-                schedulable=$(kubectl get nodes -l "$NODE_SELECTOR" -o name | wc -l)
+              # Only the default of 1 is checked, so only it needs the list.
+              if [ "$CONFIGURED" != "1" ]; then
+                echo "ok: nodeCount=$CONFIGURED"
+                exit 0
               fi
-              if [ "$CONFIGURED" = "1" ] && [ "$schedulable" -gt 1 ]; then
+              if [ -z "$NODE_SELECTOR" ]; then
+                nodes=$(kubectl get nodes -o name)
+              else
+                nodes=$(kubectl get nodes -l "$NODE_SELECTOR" -o name)
+              fi
+              # Not piped into the count: a pipe hides a failed kubectl, and
+              # no nodes listed would pass for a cluster of none.
+              set -- $nodes
+              schedulable=$#
+              if [ "$schedulable" -gt 1 ]; then
                 echo "FATAL: cleanup.preDeleteDomainWipe.nodeCount=1 but $schedulable schedulable agent nodes detected."
-                echo "       Set nodeCount=$schedulable in values, or disable the predelete wipe (enabled: false) and accept the partial wipe risk."
+                echo "       Set nodeCount=$schedulable in values, or disable the predelete wipe (enabled: false)."
                 exit 1
               fi
               echo "ok: nodeCount=$CONFIGURED, schedulable agent nodes=$schedulable"
@@ -93,8 +102,26 @@ spec:
               set -eu
               : "${DOMAIN_PATH:?DOMAIN_PATH must be set}"
               [ -d "$DOMAIN_PATH" ] || exit 0
-              find "$DOMAIN_PATH" -mindepth 1 -maxdepth 1 -type d -name ".mxl-flow" -print0 \
-                | xargs -0 -r rm -rf
+              # An attached libmxl writer holds a shared lock on the data
+              # file. The exclusive lock is held across the removal, so no
+              # writer can attach in between.
+              for dir in "$DOMAIN_PATH"/*.mxl-flow; do
+                [ -f "$dir/data" ] || continue
+                # flock fails alike on a held lock and on a file it
+                # cannot open.
+                if ! (: < "$dir/data") && [ -e "$dir/data" ]; then
+                  echo "FATAL: cannot open $dir/data"
+                  exit 1
+                fi
+                rc=0
+                flock -x -n "$dir/data" sh -c 'rm -rf "$1" || exit 2' sh "$dir" || rc=$?
+                case $rc in
+                  0) echo "removed $dir" ;;
+                  2) echo "FATAL: cannot remove $dir"; exit 1 ;;
+                  1) echo "kept $dir: a writer is attached" ;;
+                  *) echo "FATAL: removing $dir ended with $rc"; exit 1 ;;
+                esac
+              done
           volumeMounts:
             - name: domain
               mountPath: {{ .Values.gateway.flags.domainPath }}

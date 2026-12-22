@@ -1,0 +1,12 @@
+suite: pre-delete domain-cleanup hook is opt-in
+templates:
+  - templates/job-predelete-domain-cleanup.yaml
+  - templates/serviceaccount-predelete-domain-cleanup.yaml
+  - templates/rbac-predelete-domain-cleanup.yaml
+tests:
+  # Enabled, the hook fails an uninstall on every cluster with more than
+  # one agent node until nodeCount is set.
+  - it: renders nothing with the default values
+    asserts:
+      - hasDocuments:
+          count: 0

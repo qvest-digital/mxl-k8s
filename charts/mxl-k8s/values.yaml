@@ -259,22 +259,20 @@ mxlfs:
 # and CRD teardown.
 cleanup:
   preDeleteDomainWipe:
-    # -- Wipe stale .mxl-flow directories under gateway.flags.domainPath
-    # during helm uninstall, closing the cold-reinstall lifecycle bug
-    # where surviving hostPath state from a prior install causes the
-    # agent classifier to default the dirs to Origin on the next
-    # install (ghost source-side initiator).
+    # -- Remove the flow directories left under
+    # gateway.flags.domainPath during helm uninstall. A flow a libmxl
+    # writer is still attached to is kept. Other domains are not
+    # touched. Without this, leftover directories stay on the node,
+    # and in memory where the domain is a tmpfs. A gateway that runs
+    # there again reclaims those its own user owns
+    # (gateway.flags.domainGcInterval), not those of a producer that
+    # ran as another user.
     #
-    # Set to false if either applies:
-    #   - producers (libmxl writers) are still mmap-attached to files
-    #     under domainPath at uninstall time. rm -rf does not crash
-    #     producers (mmap regions survive unlink), but their writes
-    #     are orphaned from any new consumer. Drain producers first,
-    #     then uninstall.
-    #   - host state under domainPath is intentionally reused across
-    #     chart reinstalls (advanced; expect to clean up manually to
-    #     avoid the ghost-initiator bug).
-    enabled: true
+    # The guard lists nodes while nodeCount is 1, and the uninstall
+    # fails if it cannot. With rbac.create=false, grant get and list on
+    # nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set
+    # nodeCount above 1.
+    enabled: false
     # @schema
     # minimum: 1
     # @schema
@@ -286,7 +284,7 @@ cleanup:
     image: busybox:1.38
     # renovate: datasource=docker
     # -- Image used by the nodecount-guard init-container. Must
-    # carry /bin/sh, wc and a kubectl binary on PATH. Its pull counts
+    # carry /bin/sh and a kubectl binary on PATH. Its pull counts
     # against timeoutSeconds, so it stays small. The guard only lists
     # nodes, so a kubectl outside the server's supported version skew
     # is accepted.
