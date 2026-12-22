@@ -85,7 +85,7 @@ spec:
               schedulable=$#
               if [ "$schedulable" -gt 1 ]; then
                 echo "FATAL: cleanup.preDeleteDomainWipe.nodeCount=1 but $schedulable schedulable agent nodes detected."
-                echo "       Set nodeCount=$schedulable in values, or disable the predelete wipe (enabled: false) and accept the partial wipe risk."
+                echo "       Set nodeCount=$schedulable in values, or disable the predelete wipe (enabled: false)."
                 exit 1
               fi
               echo "ok: nodeCount=$CONFIGURED, schedulable agent nodes=$schedulable"
@@ -118,7 +118,8 @@ spec:
                 case $rc in
                   0) echo "removed $dir" ;;
                   2) echo "FATAL: cannot remove $dir"; exit 1 ;;
-                  *) echo "kept $dir: a writer is attached" ;;
+                  1) echo "kept $dir: a writer is attached" ;;
+                  *) echo "FATAL: removing $dir ended with $rc"; exit 1 ;;
                 esac
               done
           volumeMounts:

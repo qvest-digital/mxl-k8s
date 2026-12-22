@@ -273,8 +273,8 @@ Kubernetes: `>=1.30-0`
 | agent.hostPath | object | `{"run":"/run/mxl","type":"DirectoryOrCreate"}` | hostPath layout. The agent mounts the whole /run/mxl so the intent socket lands on the host where consumer pods can see it. |
 | agent.image.tag | string | `""` | Image tag. Empty defaults to the chart appVersion prefixed with "v": the agent image is released under the chart version. Set this or image.digest. |
 | agent.podSecurityContext | object | `{}` | Pod-level security context, rendered into the pod spec as given. The agent mounts the same host run directory as the gateway and writes to it, so an SELinux-enabled node needs seLinuxOptions here for the reason documented on gateway.podSecurityContext. |
-| cleanup | object | `{"preDeleteDomainWipe":{"enabled":true,"guardImage":"alpine/kubectl:1.38.0@sha256:e76e68c8b9f3423f08ac5b601bccf1b15c7e1cc9e02bab147ac3fb064d7f4569","image":"busybox:1.38","nodeCount":1,"podSecurityContext":{},"timeoutSeconds":120}}` | Pre-delete lifecycle hooks. The domain wipe removes stale .mxl-flow directories under gateway.flags.domainPath at chart uninstall, because they live on a hostPath and survive namespace and CRD teardown. |
-| cleanup.preDeleteDomainWipe.enabled | bool | `true` | Remove the flow directories left under gateway.flags.domainPath during helm uninstall. A flow a libmxl writer is still attached to is kept. Other domains are not touched. Without this, leftover directories stay on the node, and in memory where the domain is a tmpfs. A gateway that runs there again reclaims those its own user owns (gateway.flags.domainGcInterval), not those of a producer that ran as another user.  The guard lists nodes while nodeCount is 1, and the uninstall fails if it cannot. With rbac.create=false, grant get and list on nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set nodeCount above 1, or disable this. |
+| cleanup | object | `{"preDeleteDomainWipe":{"enabled":false,"guardImage":"alpine/kubectl:1.38.0@sha256:e76e68c8b9f3423f08ac5b601bccf1b15c7e1cc9e02bab147ac3fb064d7f4569","image":"busybox:1.38","nodeCount":1,"podSecurityContext":{},"timeoutSeconds":120}}` | Pre-delete lifecycle hooks. The domain wipe removes stale .mxl-flow directories under gateway.flags.domainPath at chart uninstall, because they live on a hostPath and survive namespace and CRD teardown. |
+| cleanup.preDeleteDomainWipe.enabled | bool | `false` | Remove the flow directories left under gateway.flags.domainPath during helm uninstall. A flow a libmxl writer is still attached to is kept. Other domains are not touched. Without this, leftover directories stay on the node, and in memory where the domain is a tmpfs. A gateway that runs there again reclaims those its own user owns (gateway.flags.domainGcInterval), not those of a producer that ran as another user.  The guard lists nodes while nodeCount is 1, and the uninstall fails if it cannot. With rbac.create=false, grant get and list on nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set nodeCount above 1. |
 | cleanup.preDeleteDomainWipe.guardImage | string | `"alpine/kubectl:1.38.0@sha256:e76e68c8b9f3423f08ac5b601bccf1b15c7e1cc9e02bab147ac3fb064d7f4569"` | Image used by the nodecount-guard init-container. Must carry /bin/sh and a kubectl binary on PATH. Its pull counts against timeoutSeconds, so it stays small. The guard only lists nodes, so a kubectl outside the server's supported version skew is accepted. |
 | cleanup.preDeleteDomainWipe.image | string | `"busybox:1.38"` | Image used by the cleanup Job. Pinned tag (no :latest). |
 | cleanup.preDeleteDomainWipe.nodeCount | int | `1` | Effective node count for the agent DaemonSet. An under-set value yields a partial wipe; the nodecount-guard init-container fails the chart with a clear error in that case. |
@@ -423,6 +423,18 @@ Kubernetes: `>=1.30-0`
 | rbac | object | `{"create":true}` | ClusterRoles and ClusterRoleBindings for every enabled component. Set to false when RBAC is centrally managed. |
 
 ## Uninstall
+
+Flow directories stay under `gateway.flags.domainPath` on the nodes. To
+have the uninstall remove those no writer is attached to, enable the
+cleanup in the installed release first; `nodeCount` is the number of
+nodes the agent runs on:
+
+```sh
+helm upgrade <release> <chart> --version <installed version> \
+  -n <namespace> --reuse-values \
+  --set cleanup.preDeleteDomainWipe.enabled=true \
+  --set cleanup.preDeleteDomainWipe.nodeCount=<nodes>
+```
 
 Helm leaves the CRDs installed when the chart is uninstalled (they
 live in `crds/`, not `templates/`). Delete them by hand if you want

@@ -271,8 +271,8 @@ cleanup:
     # The guard lists nodes while nodeCount is 1, and the uninstall
     # fails if it cannot. With rbac.create=false, grant get and list on
     # nodes to the ServiceAccount mxl-k8s-predelete-domain-cleanup, set
-    # nodeCount above 1, or disable this.
-    enabled: true
+    # nodeCount above 1.
+    enabled: false
     # @schema
     # minimum: 1
     # @schema

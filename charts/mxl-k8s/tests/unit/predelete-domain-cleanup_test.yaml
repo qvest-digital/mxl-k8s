@@ -3,8 +3,10 @@ templates:
   - templates/job-predelete-domain-cleanup.yaml
   - templates/serviceaccount-predelete-domain-cleanup.yaml
   - templates/rbac-predelete-domain-cleanup.yaml
+set:
+  cleanup.preDeleteDomainWipe.enabled: true
 tests:
-  - it: renders a pre-delete Job by default
+  - it: renders a pre-delete Job
     template: templates/job-predelete-domain-cleanup.yaml
     asserts:
       - hasDocuments:
@@ -67,6 +69,11 @@ tests:
       - matchRegex:
           path: spec.template.spec.containers[0].command[2]
           pattern: 'flock -x -n "\$dir/data" sh -c .rm -rf "\$1" \|\| exit 2'
+      # Only a held lock may keep a directory; a failed removal must
+      # fail the uninstall.
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: '2\) echo "FATAL[^\n]*exit 1 ;;\n\s*1\) echo "kept[^\n]*\n\s*\*\) echo "FATAL[^\n]*exit 1 ;;'
       - equal:
           path: spec.template.spec.containers[0].env[0].name
           value: DOMAIN_PATH

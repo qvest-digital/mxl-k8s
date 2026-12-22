@@ -258,6 +258,18 @@ operator:
 
 ## Uninstall
 
+Flow directories stay under `gateway.flags.domainPath` on the nodes. To
+have the uninstall remove those no writer is attached to, enable the
+cleanup in the installed release first; `nodeCount` is the number of
+nodes the agent runs on:
+
+```sh
+helm upgrade <release> <chart> --version <installed version> \
+  -n <namespace> --reuse-values \
+  --set cleanup.preDeleteDomainWipe.enabled=true \
+  --set cleanup.preDeleteDomainWipe.nodeCount=<nodes>
+```
+
 Helm leaves the CRDs installed when the chart is uninstalled (they
 live in `crds/`, not `templates/`). Delete them by hand if you want
 them gone:
