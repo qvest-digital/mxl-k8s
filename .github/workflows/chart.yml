@@ -273,10 +273,19 @@ jobs:
 
       - name: Validate against Kubernetes schemas
         run: |
-          kubeconform -strict -summary \
-            -ignore-missing-schemas \
-            -schema-location default \
-            /tmp/render.yaml
+          # Every schema is a download of its own, and a failed download
+          # fails the check like an invalid manifest. The cache keeps the ones an
+          # earlier attempt got; a manifest that is invalid stays so.
+          mkdir -p /tmp/schemas
+          for attempt in 1 2 3; do
+            kubeconform -strict -summary \
+              -ignore-missing-schemas \
+              -schema-location default \
+              -cache /tmp/schemas \
+              /tmp/render.yaml && exit 0
+            [ "$attempt" = 3 ] || sleep $((attempt * 15))
+          done
+          exit 1
 
   package-push:
     runs-on: ubuntu-24.04
