@@ -291,7 +291,8 @@ live=$("${KUBECTL[@]}" -n "$LEASE_NAMESPACE" get leases -o name 2>/dev/null | gr
   || fail "no origin Lease left in mxl-system; the demo's producers hold flows, so their Leases must survive"
 echo "  ${live} live origin Lease(s) untouched"
 
-"${KUBECTL[@]}" -n "$NAMESPACE" get mxlflowmirrors -o name 2>/dev/null | grep -q . \
+mirrors=$("${KUBECTL[@]}" -n "$NAMESPACE" get mxlflowmirrors -o name 2>/dev/null)
+[ -n "$mirrors" ] \
   || fail "no MxlFlowMirror left in ${NAMESPACE}; the demo's mirrors are claimed and sourceable and must survive"
 
 echo "  flow, mirror and lease collection all reached the API"
