@@ -3,6 +3,7 @@ package intent
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,8 +81,8 @@ func TestADomainMirrorNeedsMultiDomainGatewaysOnBothEnds(t *testing.T) {
 		ok    bool
 	}{
 		{"both", []string{"src", "n1"}, true},
-		{"source is old", []string{"n1"}, false},
-		{"target is old", []string{"src"}, false},
+		{"source does not report it", []string{"n1"}, false},
+		{"target does not report it", []string{"src"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := fake.NewClientBuilder().WithScheme(newScheme(t))
@@ -93,7 +94,12 @@ func TestADomainMirrorNeedsMultiDomainGatewaysOnBothEnds(t *testing.T) {
 			if tc.ok {
 				require.NoError(t, err)
 			} else {
-				require.Error(t, err)
+				// An open of a placeholder has already succeeded, so a
+				// final refusal leaves the reader on a ring nothing fills
+				// once the gateway reports multiDomain.
+				var r interface{ RetryAfter() time.Duration }
+				require.ErrorAs(t, err, &r, "a gateway that may report multiDomain later is no final refusal")
+				assert.Positive(t, r.RetryAfter())
 			}
 			_, err = d.ensureMirror(context.Background(), mxlv1alpha1.FlowRef{ID: flowID}, "src", pod)
 			require.NoError(t, err, "the primary domain does not need multiDomain")

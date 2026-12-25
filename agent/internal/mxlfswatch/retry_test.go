@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -153,6 +154,33 @@ func TestARefusalWaitingCannotLiftIsFinal(t *testing.T) {
 	}
 }
 
+// A request already waiting for a refusal to lift outlives an unrelated
+// error on the way, such as an API call that failed: ending it would leave
+// the reader on a ring nothing fills. A mirror that exists ends it.
+func TestAWaitingRequestOutlivesOtherErrors(t *testing.T) {
+	d := domainWithPlaceholder(t)
+	m := &scripted{errs: []error{limited{}, errors.New("api server unavailable"), limited{}, errors.New("again")}}
+	openRing(t, retryTrigger(t, d, m, alive), d, 77)
+	require.Equal(t, 5, m.count(), "a waiting request ended on an unrelated error")
+
+	d = domainWithPlaceholder(t)
+	m = &scripted{errs: []error{limited{}, fmt.Errorf("%w: timeout", intent.ErrMirrorNotReady), limited{}}}
+	openRing(t, retryTrigger(t, d, m, alive), d, 77)
+	require.Equal(t, 2, m.count(), "a request went on for a mirror that exists")
+}
+
+// A gateway that stays silent is not asked about at a fixed pace: every
+// request costs API calls on a client all readers of the node share.
+func TestARequestThatKeepsBeingRefusedBacksOff(t *testing.T) {
+	d := domainWithPlaceholder(t)
+	m := &scripted{errs: slices.Repeat([]error{limited{}}, 7)}
+	start := time.Now()
+	openRing(t, retryTrigger(t, d, m, alive), d, 77)
+	// 10 ms each, as the refusal says, until the doubled wait is longer:
+	// 4*10 + 16 + 32 + 64.
+	require.GreaterOrEqual(t, time.Since(start), 152*time.Millisecond, "the wait did not grow")
+}
+
 // countingMaterializer counts the requests made of a Materializer.
 type countingMaterializer struct {
 	Materializer
@@ -243,6 +271,72 @@ func TestARequestRefusedForATerminatingMirrorIsMadeAgain(t *testing.T) {
 	require.True(t, l.Items[0].DeletionTimestamp.IsZero())
 	require.Equal(t, "uid-after", l.Items[0].Labels[mxlv1alpha1.LabelRequestorPodUID],
 		"no mirror was created for the restarted reader")
+}
+
+// On a node that just started, a reader opens the placeholder before the
+// gateway has published what it can do: its MxlNodeCapabilities is absent,
+// then present with an empty status until the fabric probe is done. The
+// reader does not open the flow again, so the request is made again until
+// the gateway reports multiDomain, and then creates the mirror.
+func TestARequestRefusedBeforeTheGatewayPublishedIsMadeAgain(t *testing.T) {
+	caps := func(node string, multiDomain bool) *mxlv1alpha1.MxlNodeCapabilities {
+		return &mxlv1alpha1.MxlNodeCapabilities{
+			ObjectMeta: metav1.ObjectMeta{Name: node},
+			Status:     mxlv1alpha1.MxlNodeCapabilitiesStatus{MultiDomain: multiDomain},
+		}
+	}
+	for name, before := range map[string][]client.Object{
+		"no capabilities yet": nil,
+		"status still empty":  {caps("n-target", false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := domainWithPlaceholder(t)
+			ref := mxlv1alpha1.FlowRef{Domain: "studio-b", ID: id}
+			flow := &mxlv1alpha1.MxlFlow{
+				ObjectMeta: metav1.ObjectMeta{Name: ref.Name()},
+				Spec:       mxlv1alpha1.MxlFlowSpec{ID: id, Domain: ref.Domain},
+				Status: mxlv1alpha1.MxlFlowStatus{Locations: []mxlv1alpha1.MxlFlowLocation{
+					{NodeName: "n-src", Phase: mxlv1alpha1.MxlFlowLocationOrigin}}},
+			}
+			scheme := runtime.NewScheme()
+			utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+			utilruntime.Must(mxlv1alpha1.AddToScheme(scheme))
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(flow, caps("n-src", true)).WithObjects(before...).Build()
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "reader", UID: "uid"}}
+			disp := &countingMaterializer{Materializer: &intent.Dispatcher{
+				Client:   c,
+				Resolver: podsByPID{pods: map[int32]*corev1.Pod{77: pod}, calls: func() {}},
+				NodeName: "n-target",
+				Provider: mxlv1alpha1.ProviderTCP,
+				Domains: func() intent.Domains {
+					return intent.Domains{Root: filepath.Dir(d), Primary: "domain",
+						ByDir: map[string]string{filepath.Base(d): ref.Domain}}
+				},
+				// No gateway fills a mirror here; a created mirror ends
+				// the request once this runs out.
+				MaterializeTimeout: 50 * time.Millisecond,
+			}}
+			// The gateway publishes while the refused request waits: the
+			// process is looked up again right before each retry.
+			lookups := 0
+			start := func(int32) (string, bool) {
+				if lookups++; lookups == 2 {
+					_ = c.Delete(context.Background(), caps("n-target", false))
+					require.NoError(t, c.Create(context.Background(), caps("n-target", true)))
+				}
+				return "4242", true
+			}
+
+			openRing(t, retryTrigger(t, d, disp, start), d, 77)
+
+			require.Equal(t, 2, disp.count(), "the refused request was not made again")
+			var l mxlv1alpha1.MxlFlowMirrorList
+			require.NoError(t, c.List(context.Background(), &l))
+			require.Len(t, l.Items, 1, "no mirror was created once the gateway reported multiDomain")
+			require.Equal(t, ref.Domain, l.Items[0].Spec.Domain)
+		})
+	}
 }
 
 // A process opening the flow again after the dedup window, while its
