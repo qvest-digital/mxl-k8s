@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.65](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.64...api/v1.1.0-rc.65) (2026-12-25)
+
+
+### Features
+
+* **mxlnode:** allow satellite cluster/host configuration ([#515](https://github.com/qvest-digital/mxl-k8s/issues/515)) ([9ccad4a](https://github.com/qvest-digital/mxl-k8s/commit/9ccad4ae1552292116380b5e29cb180d1608e2cf))
+
 ## [1.1.0-rc.64](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.63...api/v1.1.0-rc.64) (2026-12-17)
 
 
