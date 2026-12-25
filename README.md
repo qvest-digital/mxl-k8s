@@ -119,7 +119,7 @@ Helm chart at
 <!-- x-release-please-start-version -->
 ```sh
 helm install mxl oci://ghcr.io/qvest-digital/mxl-k8s/charts/mxl-k8s \
-  --version 1.1.0-rc.69 \
+  --version 1.1.0-rc.70 \
   --namespace mxl-system --create-namespace
 ```
 <!-- x-release-please-end -->

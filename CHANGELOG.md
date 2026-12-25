@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.1.0-rc.70](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.69...v1.1.0-rc.70) (2026-12-25)
+
+
+### Features
+
+* **mxlnode:** allow satellite cluster/host configuration ([#515](https://github.com/qvest-digital/mxl-k8s/issues/515)) ([9ccad4a](https://github.com/qvest-digital/mxl-k8s/commit/9ccad4ae1552292116380b5e29cb180d1608e2cf))
+
+
+### Bug Fixes
+
+* **agent:** retry mirrors refused before gateway is up ([#528](https://github.com/qvest-digital/mxl-k8s/issues/528)) ([05ebe58](https://github.com/qvest-digital/mxl-k8s/commit/05ebe586f0cd82dede48b95051fe8aa6d13dbbd7))
+* **chart:** remove leftover flow directories on uninstall ([#520](https://github.com/qvest-digital/mxl-k8s/issues/520)) ([9b3bb84](https://github.com/qvest-digital/mxl-k8s/commit/9b3bb845378ccc92dee3f2e8178d77cccf7d81b5))
+* **operator:** patch the MxlNode status instead of updating it ([#513](https://github.com/qvest-digital/mxl-k8s/issues/513)) ([5668b9f](https://github.com/qvest-digital/mxl-k8s/commit/5668b9fd9d9a92b03ac2748eb5d942ed4a07f34b))
+
+
+### Dependencies
+
+* **tools:** update ci tool versions ([#516](https://github.com/qvest-digital/mxl-k8s/issues/516)) ([2fff9e6](https://github.com/qvest-digital/mxl-k8s/commit/2fff9e67d74f1cad5cbe7964f20f2840ef629c5d))
+
+
+### Continuous Integration
+
+* **renovate:** track the kind monitoring chart version ([#521](https://github.com/qvest-digital/mxl-k8s/issues/521)) ([1936945](https://github.com/qvest-digital/mxl-k8s/commit/19369454999c2ce48deb0ac5578d5429ead34622))
+
+
+### Miscellaneous
+
+* **deps:** update alpine/kubectl docker tag to v1.38.0 ([#519](https://github.com/qvest-digital/mxl-k8s/issues/519)) ([8b221a6](https://github.com/qvest-digital/mxl-k8s/commit/8b221a6d0a1917d185f6b47ec5336e5a69e0d529))
+
 ## [1.1.0-rc.69](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.68...v1.1.0-rc.69) (2026-12-17)
 
 
