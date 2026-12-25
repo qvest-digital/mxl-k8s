@@ -189,6 +189,32 @@ func (e *mirrorTerminatingError) Error() string {
 // RetryAfter is how long until the request is worth asking again.
 func (e *mirrorTerminatingError) RetryAfter() time.Duration { return mirrorTerminatingRetry }
 
+// notMultiDomainRetry is how long a request refused for a gateway that
+// does not report multiDomain waits before it asks again.
+const notMultiDomainRetry = 2 * time.Second
+
+// notMultiDomainError is a request for a mirror in a domain other than
+// the primary towards or from a node whose gateway does not report
+// multiDomain. A gateway creates its MxlNodeCapabilities first and fills
+// the status in once it has probed the fabric, so on a node that just
+// started this says nothing about the gateway yet, and an older gateway
+// can be upgraded while the reader runs. Either way the request could
+// pass later.
+type notMultiDomainError struct{ node string }
+
+func (e *notMultiDomainError) Error() string {
+	return fmt.Sprintf("the gateway on node %s does not report multiDomain: "+
+		"it has not published its capabilities yet, or mirrors only the primary MXL domain", e.node)
+}
+
+// RetryAfter is how long until the request is worth asking again.
+func (e *notMultiDomainError) RetryAfter() time.Duration { return notMultiDomainRetry }
+
+// ErrMirrorNotReady is Materialize's answer when the mirror exists and did
+// not become ready in time: the gateway still fills it, so the request need
+// not be made again.
+var ErrMirrorNotReady = errors.New("mirror not ready")
+
 // ErrFlowNotKnown is Materialize's answer for a flow no MxlFlow names.
 var ErrFlowNotKnown = errors.New("MxlFlow not yet known cluster-wide")
 
@@ -306,7 +332,7 @@ func (d *Dispatcher) Materialize(ctx context.Context, pid int32, path string) er
 	}
 
 	if err := d.waitReady(wctx, mirror); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrMirrorNotReady, err)
 	}
 	l.Info("intent request fulfilled", "sourceNode", sourceNode, "mirror", mirror.Name)
 	return nil
@@ -800,7 +826,7 @@ func (d *Dispatcher) requireMultiDomain(ctx context.Context, nodes ...string) er
 			return fmt.Errorf("node %s capabilities: %w", node, err)
 		}
 		if !caps.MultiDomain {
-			return fmt.Errorf("the gateway on node %s mirrors only the primary MXL domain", node)
+			return &notMultiDomainError{node: node}
 		}
 	}
 	return nil

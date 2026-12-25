@@ -81,10 +81,13 @@ type Trigger struct {
 // tests shorten it.
 var minRetry = time.Second
 
+// maxRetry is the longest a refused request backs off to.
+const maxRetry = 15 * time.Second
+
 // retryable is a refusal that could pass later, as the intent
-// dispatcher reports for its burst limit and for a mirror name a
-// terminating mirror still holds. A zero RetryAfter is a refusal that
-// waiting does not lift, and is final.
+// dispatcher reports for its burst limit, for a mirror name a terminating
+// mirror still holds and for a gateway that does not report multiDomain.
+// A zero RetryAfter is a refusal that waiting does not lift, and is final.
 type retryable interface{ RetryAfter() time.Duration }
 
 // processStart reads the start time of pid, field 22 of /proc/<pid>/stat,
@@ -110,11 +113,15 @@ func processStart(pid int32) (string, bool) {
 // request asks for a mirror of the placeholder a process opened. The
 // open has already succeeded, so a refused request reaches no one: the
 // process maps a ring nothing fills and does not open it again. A request
-// the burst limit or a terminating mirror refused is made again when the
-// refusal says it could pass, for as long as the process lives and the
-// flow is still a placeholder here; a refusal waiting cannot lift, as by
-// a count of live mirrors, is final. Each request costs API calls on the
-// agent's intent client, so nothing is asked again that could not pass.
+// refused by the burst limit, a terminating mirror or a gateway that does
+// not report multiDomain is made again when the refusal says it could
+// pass, for as long as the process lives and the flow is still a
+// placeholder here. Any other error ends a first request, but not one
+// already waiting, which a passing API error would otherwise strand. A
+// refusal waiting cannot lift, as by a count of live mirrors, is final,
+// and a mirror that exists is the gateway's to fill. Each request costs
+// API calls on the agent's intent client, so all but the burst limit's
+// retries, which it paces itself, are spaced out up to maxRetry.
 func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 	start := t.ProcessStart
 	if start == nil {
@@ -122,6 +129,7 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 	}
 	born, _ := start(pid)
 	path := filepath.Join(domain, id+".mxl-flow", "data")
+	backoff := minRetry
 	for retries := 0; ; retries++ {
 		err := t.Dispatcher.Materialize(ctx, pid, path)
 		if err == nil {
@@ -131,18 +139,28 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 			return
 		}
 		var r retryable
-		if !errors.As(err, &r) || r.RetryAfter() <= 0 {
+		says := errors.As(err, &r)
+		if says && r.RetryAfter() <= 0 || !says && retries == 0 || errors.Is(err, intent.ErrMirrorNotReady) {
 			t.Log.Info("placeholder opened, no mirror", "flowID", id, "pid", pid, "reason", err.Error())
 			return
 		}
+		wait := backoff
+		if says {
+			wait = max(r.RetryAfter(), minRetry)
+		}
+		var limit *intent.LimitError
+		if !errors.As(err, &limit) {
+			wait = max(wait, backoff)
+			backoff = min(2*backoff, maxRetry)
+		}
 		if retries == 0 {
 			t.Log.Info("placeholder opened, no mirror yet; asking again while the process runs",
-				"flowID", id, "pid", pid, "reason", err.Error(), "after", r.RetryAfter())
+				"flowID", id, "pid", pid, "reason", err.Error(), "after", wait)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(max(r.RetryAfter(), minRetry)):
+		case <-time.After(wait):
 		}
 		if now, ok := start(pid); !ok || now != born || !mxlv1alpha1.IsPlaceholder(domain, id) {
 			return
