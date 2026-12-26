@@ -5,6 +5,7 @@ package podlookup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -52,6 +53,10 @@ var listEvery = time.Second
 // past it. Tests shorten it.
 var listTimeout = 5 * time.Second
 
+// ErrList is a lookup that ended without the node's pods, so whether the
+// pod exists is not known.
+var ErrList = errors.New("list pods")
+
 // PodForPID returns the Pod scheduled on this node whose
 // metadata.uid matches the kubepods slice for the given host PID.
 func (r *Resolver) PodForPID(ctx context.Context, pid int32) (*corev1.Pod, error) {
@@ -89,7 +94,7 @@ func (r *Resolver) PodForUID(ctx context.Context, uid string) (*corev1.Pod, erro
 	select {
 	case r.listing <- struct{}{}:
 	case <-ctx.Done():
-		return nil, fmt.Errorf("list pods: %w", ctx.Err())
+		return nil, fmt.Errorf("%w: %w", ErrList, ctx.Err())
 	}
 	defer func() { <-r.listing }()
 	r.mu.Lock()
@@ -115,7 +120,7 @@ func (r *Resolver) PodForUID(ctx context.Context, uid string) (*corev1.Pod, erro
 		defer t.Stop()
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("list pods: %w", ctx.Err())
+			return nil, fmt.Errorf("%w: %w", ErrList, ctx.Err())
 		case <-t.C:
 		}
 	}
@@ -125,7 +130,7 @@ func (r *Resolver) PodForUID(ctx context.Context, uid string) (*corev1.Pod, erro
 	err := r.Client.List(lctx, &pods, client.MatchingFields{"spec.nodeName": r.NodeName})
 	cancel()
 	if err != nil {
-		err = fmt.Errorf("list pods: %w", err)
+		err = fmt.Errorf("%w: %w", ErrList, err)
 		// Only the API's answer, or listTimeout, says the API does not
 		// answer: a List that ended with this lookup's own request says
 		// nothing about the next one.

@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -81,12 +82,14 @@ type Trigger struct {
 // tests shorten it.
 var minRetry = time.Second
 
-// maxRetry is the longest a refused request backs off to.
+// maxRetry is the longest a refused request backs off to, before the wait is
+// spread.
 const maxRetry = 15 * time.Second
 
 // retryable is a refusal that could pass later, as the intent
 // dispatcher reports for its burst limit, for a mirror name a terminating
-// mirror still holds and for a gateway that does not report multiDomain.
+// mirror still holds, for a gateway that does not report multiDomain, for
+// an API call that failed and for an origin whose Lease expired.
 // A zero RetryAfter is a refusal that waiting does not lift, and is final.
 type retryable interface{ RetryAfter() time.Duration }
 
@@ -113,15 +116,16 @@ func processStart(pid int32) (string, bool) {
 // request asks for a mirror of the placeholder a process opened. The
 // open has already succeeded, so a refused request reaches no one: the
 // process maps a ring nothing fills and does not open it again. A request
-// refused by the burst limit, a terminating mirror or a gateway that does
-// not report multiDomain is made again when the refusal says it could
-// pass, for as long as the process lives and the flow is still a
-// placeholder here. Any other error ends a first request, but not one
-// already waiting, which a passing API error would otherwise strand. A
+// refused by the burst limit, a terminating mirror, a gateway that does
+// not report multiDomain, a failed API call or an expired origin Lease is
+// made again when the refusal says it could pass, for as long as the
+// process lives and the flow is still a placeholder here. Any other error, such as a flow no
+// MxlFlow names, ends a first request, but not one already waiting. A
 // refusal waiting cannot lift, as by a count of live mirrors, is final,
 // and a mirror that exists is the gateway's to fill. Each request costs
 // API calls on the agent's intent client, so all but the burst limit's
-// retries, which it paces itself, are spaced out up to maxRetry.
+// retries, which it paces itself, are backed off up to maxRetry and spread
+// at random over as long again.
 func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 	start := t.ProcessStart
 	if start == nil {
@@ -151,6 +155,8 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 		var limit *intent.LimitError
 		if !errors.As(err, &limit) {
 			wait = max(wait, backoff)
+			// Requests refused together would ask together again.
+			wait += rand.N(wait)
 			backoff = min(2*backoff, maxRetry)
 		}
 		if retries == 0 {
