@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/qvest-digital/mxl-k8s/gateway/internal/placeholder"
 )
 
 // scaffoldPrefix is the prefix libmxl gives the directory it builds a flow
@@ -94,7 +96,7 @@ func (s *Sweeper) sweepScaffolds(grace time.Duration) (removed int, reclaimed in
 		}
 
 		size := dirSize(path)
-		if err := os.RemoveAll(path); err != nil {
+		if err := placeholder.RemoveTree(path); err != nil {
 			s.Log.Error(err, "remove abandoned scaffold", "path", path)
 			continue
 		}
@@ -122,7 +124,7 @@ func (s *Sweeper) sweepScaffolds(grace time.Duration) (removed int, reclaimed in
 // by another uid reads as active when it is not. Nothing here needs the flag.
 func scaffoldHeld(dir string) (bool, error) {
 	fd, err := syscall.Open(filepath.Join(dir, flowDataFileName),
-		syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+		syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil

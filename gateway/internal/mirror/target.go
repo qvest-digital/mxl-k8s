@@ -1059,7 +1059,7 @@ func (r *TargetReconciler) openTarget(key types.NamespacedName, domain string, i
 	// Given to its producer's uid on every way out, as a placeholder or a
 	// sibling mirror may hold the flow when this open fails.
 	defer in.give(handles.DomainPath())
-	writer, err := openWriter(mxlInst, handles.DomainPath(), flowDef, in.hints, r.Retire)
+	writer, err := openWriter(mxlInst, handles.DomainPath(), flowDef, in.hints, in.owner, r.Retire)
 	if err != nil {
 		return nil, err
 	}
@@ -1151,10 +1151,17 @@ func (r *TargetReconciler) openTargetDispatch(key types.NamespacedName, domain s
 // open until it is released.
 //
 // A copy given to its producer's uid is taken back first; openTarget
-// gives it away again.
-func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, retire func(domain, id string)) (*mxl.Writer, error) {
+// gives it away again. One of any other uid than owner is replaced.
+func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, owner int, retire func(domain, id string)) (*mxl.Writer, error) {
 	id, _ := flowIDFromDef(flowDef)
-	if _, err := placeholder.TakeBack(domain, id); err != nil {
+	if foreign, err := placeholder.Foreign(domain, id, owner); err != nil {
+		return nil, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
+	} else if foreign {
+		if err := clearFlowDir(filepath.Join(domain, id+flowDirSuffix), retire, errOtherOwner); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := placeholder.TakeBack(domain, id, owner); err != nil {
 		return nil, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
 	}
 	writer, _, err := inst.NewWriterOpts(flowDef, hints.Options())
@@ -1382,10 +1389,7 @@ func (osReclaimFS) ReadDir(dir string) ([]os.DirEntry, error) { return os.ReadDi
 
 func (osReclaimFS) RemoveAll(path string) error {
 	id := strings.TrimSuffix(filepath.Base(path), flowDirSuffix)
-	if _, err := placeholder.TakeBack(filepath.Dir(path), id); err != nil {
-		return err
-	}
-	return os.RemoveAll(path)
+	return placeholder.SetAside(filepath.Dir(path), id)
 }
 
 // openFabricSide creates the fabrics.Target + TargetInfo on an
@@ -1994,7 +1998,7 @@ var errOtherGeometry = errors.New("the flow directory here has another geometry 
 // first; a directory another writer still holds is left, and the open
 // fails until it is released.
 func clearOtherGeometry(dir, def string, retire func(domain, id string)) error {
-	onDisk, err := os.ReadFile(filepath.Join(dir, "flow_def.json"))
+	onDisk, err := placeholder.ReadDefinition(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -2007,6 +2011,17 @@ func clearOtherGeometry(dir, def string, retire func(domain, id string)) error {
 // errOtherHints is why a target does not open yet on an audio flow
 // created with other batch size hints that a writer here still holds.
 var errOtherHints = errors.New("the flow here has other batch size hints and a writer still holds it")
+
+// ownerMoved reports whether the copy entry fills has to be replaced, as
+// the flow has another owner than the uid the copy was given to.
+func ownerMoved(entry *targetEntry, flow *mxlv1alpha1.MxlFlow) bool {
+	foreign, err := placeholder.Foreign(entry.handles.DomainPath(), entry.flowID, placeholder.OwnerOf(flow))
+	return err == nil && foreign
+}
+
+// errOtherOwner is why a target does not open yet on a flow that belongs
+// to neither the gateway nor the flow's producer.
+var errOtherOwner = errors.New("the flow here belongs to another uid and a writer still holds it")
 
 // clearFlowDir removes the flow directory dir after retiring a
 // placeholder held there, or returns held when another writer still
@@ -2026,17 +2041,19 @@ func clearFlowDir(dir string, retire func(domain, id string), held error) error 
 	if !listed {
 		return nil
 	}
-	n, err := flowWriters(filepath.Join(dir, "data"))
-	if err != nil {
-		return fmt.Errorf("check writers of %s: %w", dir, err)
+	// What another uid put there can be closed to this process, or lead to
+	// another flow.
+	n := 0
+	if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+		n, err = flowWriters(filepath.Join(dir, "data"))
+		if err != nil && !errors.Is(held, errOtherOwner) {
+			return fmt.Errorf("check writers of %s: %w", dir, err)
+		}
 	}
 	if n > 0 {
 		return held
 	}
-	if _, err := placeholder.TakeBack(domain, id); err != nil {
-		return err
-	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := placeholder.SetAside(domain, id); err != nil {
 		return fmt.Errorf("remove %s: %w", dir, err)
 	}
 	return nil
@@ -2065,6 +2082,8 @@ func (r *TargetReconciler) replaceOtherGeometry(ctx context.Context, key types.N
 		log.FromContext(ctx).Info("flow changed geometry; replacing the target", "flow", flowName)
 	case placeholder.HintsOf(&flow).Differ(entry.cfg):
 		log.FromContext(ctx).Info("flow changed batch size hints; replacing the target", "flow", flowName)
+	case entry.handles != nil && ownerMoved(entry, &flow):
+		log.FromContext(ctx).Info("flow changed owner; replacing the target", "flow", flowName)
 	default:
 		if entry.handles != nil {
 			targetOpenInputs{flowDef: entry.def, owner: placeholder.OwnerOf(&flow)}.give(entry.handles.DomainPath())

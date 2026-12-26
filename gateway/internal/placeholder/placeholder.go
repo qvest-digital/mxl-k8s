@@ -195,12 +195,6 @@ func (h Hints) Differ(cfg mxl.FlowConfig) bool {
 	return cfg.Common.MaxSyncBatchSizeHint != h.Sync || h.Commit != 0 && cfg.Common.MaxCommitBatchSizeHint != h.Commit
 }
 
-// onDiskDefinition is the definition the flow directory dir was built
-// from.
-func onDiskDefinition(dir string) ([]byte, error) {
-	return os.ReadFile(filepath.Join(dir, "flow_def.json"))
-}
-
 // Reconcile creates, replaces or drops the placeholder of one MxlFlow.
 func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
 	m.rmu.Lock()
@@ -252,15 +246,24 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 			return reconcile.Result{}, err
 		}
 		if listed {
-			def, err := onDiskDefinition(filepath.Dir(m.dataPath(e)))
-			if err == nil && hasOrigin(&flow) && SameGeometry(def, flow.Spec.Definition.Raw) && !HintsOf(&flow).Differ(e.cfg) {
+			moved, err := Foreign(e.domain, e.id, OwnerOf(&flow))
+			if errors.Is(err, errLocalWriter) {
+				return reconcile.Result{}, nil
+			} else if err != nil {
+				return reconcile.Result{}, err
+			}
+			def, err := ReadDefinition(filepath.Dir(m.dataPath(e)))
+			if err == nil && hasOrigin(&flow) && SameGeometry(def, flow.Spec.Definition.Raw) && !HintsOf(&flow).Differ(e.cfg) &&
+				!moved {
 				m.give(l, e, &flow)
 				return reconcile.Result{}, nil
 			}
 			// One a producer here opened is the producer's:
 			// CheckLocalWriters gives it up.
-			if n, err := foreignWriters(m.dataPath(e)); err != nil || n > 0 {
-				return reconcile.Result{}, err
+			if !moved {
+				if n, err := foreignWriters(m.dataPath(e)); err != nil || n > 0 {
+					return reconcile.Result{}, err
+				}
 			}
 		}
 		l.Info("retiring placeholder", "origin", hasOrigin(&flow), "domain", e.domain)
@@ -300,24 +303,36 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 		return reconcile.Result{}, err
 	}
 	if exists {
-		if n, err := foreignWriters(m.dataPath(e)); err != nil || n > 0 {
+		foreign, err := Foreign(domain, e.id, OwnerOf(&flow))
+		if errors.Is(err, errLocalWriter) {
+			return reconcile.Result{}, nil
+		} else if err != nil {
 			return reconcile.Result{}, err
 		}
-		if _, err := TakeBack(domain, e.id); err != nil {
-			return reconcile.Result{}, err
+		if !foreign {
+			if _, err := TakeBack(domain, e.id, OwnerOf(&flow)); errors.Is(err, errLocalWriter) {
+				return reconcile.Result{}, nil
+			} else if err != nil {
+				return reconcile.Result{}, err
+			}
+			if n, err := foreignWriters(m.dataPath(e)); err != nil || n > 0 {
+				return reconcile.Result{}, err
+			}
 		}
 		// libmxl would open a directory of another geometry as it is. One
 		// nothing holds is a leftover and goes; one a mirror here still
 		// writes is tried again once it is released.
 		dir := filepath.Dir(m.dataPath(e))
-		if def, err := onDiskDefinition(dir); err != nil || !SameGeometry(def, flow.Spec.Definition.Raw) {
-			if n, err := writers(m.dataPath(e)); err != nil || n > 0 {
-				return reconcile.Result{RequeueAfter: m.period()}, err
+		if def, err := ReadDefinition(dir); foreign || err != nil || !SameGeometry(def, flow.Spec.Definition.Raw) {
+			if !foreign {
+				if n, err := writers(m.dataPath(e)); err != nil || n > 0 {
+					return reconcile.Result{RequeueAfter: m.period()}, err
+				}
 			}
-			if err := os.RemoveAll(dir); err != nil {
+			if err := SetAside(domain, e.id); err != nil {
 				return reconcile.Result{}, err
 			}
-			l.Info("removed a leftover copy of another geometry", "domain", domain)
+			l.Info("removed a leftover copy of another geometry or owner", "domain", domain)
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(domain, MarkerDir), 0o755); err != nil {
@@ -353,7 +368,7 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 				_ = os.Remove(MarkerPath(domain, e.id))
 				return reconcile.Result{RequeueAfter: m.period()}, werr
 			}
-			if err := os.RemoveAll(filepath.Dir(m.dataPath(e))); err != nil {
+			if err := SetAside(domain, e.id); err != nil {
 				_ = os.Remove(MarkerPath(domain, e.id))
 				return reconcile.Result{}, err
 			}
