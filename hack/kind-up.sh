@@ -96,7 +96,7 @@ MONITORING_NAMESPACE="${MONITORING_NAMESPACE:-monitoring}"
 # exporter's ServiceMonitor is labelled to match.
 MONITORING_RELEASE="${MONITORING_RELEASE:-kube-prometheus-stack}"
 # renovate: datasource=helm depName=kube-prometheus-stack registryUrl=https://prometheus-community.github.io/helm-charts
-MONITORING_CHART_VERSION="${MONITORING_CHART_VERSION:-96.9.3}"
+MONITORING_CHART_VERSION="${MONITORING_CHART_VERSION:-96.9.4}"
 
 # Parallel arrays: Dockerfile / CI component name. Kept index-aligned
 # so bash 3.2 (no associative arrays) can iterate them. The image
