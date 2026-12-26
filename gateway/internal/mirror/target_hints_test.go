@@ -68,7 +68,7 @@ func syncCommit(w *mxl.Writer) placeholder.Hints {
 func TestOpenWriter_CreatesTheCopyWithTheOriginsHints(t *testing.T) {
 	dir, inst := hintsDomain(t)
 	retired := false
-	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, func(string, string) { retired = true })
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, 1000, func(string, string) { retired = true })
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	assert.Equal(t, producerHints, syncCommit(w))
@@ -77,7 +77,7 @@ func TestOpenWriter_CreatesTheCopyWithTheOriginsHints(t *testing.T) {
 
 func TestOpenWriter_NoHintsKeepsLibmxlDefaults(t *testing.T) {
 	dir, inst := hintsDomain(t)
-	w, err := openWriter(inst, dir, sharedFlowAudioDef, placeholder.Hints{}, nil)
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, placeholder.Hints{}, 1000, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	assert.Equal(t, placeholder.Hints{Sync: 480, Commit: 480}, syncCommit(w))
@@ -91,7 +91,7 @@ func TestOpenWriter_RecreatesAnAudioFlowWithOtherHints(t *testing.T) {
 	leftover(t, dir, sharedFlowAudioDef, "", false)
 
 	var retired []string
-	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, func(domain, id string) {
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, 1000, func(domain, id string) {
 		retired = append(retired, domain+"|"+id)
 	})
 	require.NoError(t, err)
@@ -119,11 +119,18 @@ func TestOpenWriter_ReopensACopyItGaveAway(t *testing.T) {
 		require.EqualValues(t, 1000, info.Sys().(*syscall.Stat_t).Uid)
 		require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
 
-		w, err := openWriter(inst, dir, sharedFlowAudioDef, hints, nil)
+		w, err := openWriter(inst, dir, sharedFlowAudioDef, hints, 1000, nil)
 		require.NoError(t, err)
 		require.False(t, hints.Differ(w.Config()))
 		require.NoError(t, w.Detach())
 	}
+	marker := filepath.Join(flow, "marker")
+	require.NoError(t, os.WriteFile(marker, nil, 0o644))
+	in.give(dir)
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, 1001, nil)
+	require.NoError(t, err)
+	require.NoError(t, w.Detach())
+	require.NoFileExists(t, marker, "adopted another uid's directory")
 	in.give(dir)
 	require.NoError(t, osReclaimFS{}.RemoveAll(flow))
 	require.NoDirExists(t, flow)
@@ -133,7 +140,7 @@ func TestOpenWriter_LeavesAFlowAnotherWriterHolds(t *testing.T) {
 	dir, inst := hintsDomain(t)
 	leftover(t, dir, sharedFlowAudioDef, "", true)
 
-	_, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, nil)
+	_, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, 1000, nil)
 	require.ErrorIs(t, err, errOtherHints)
 	assert.DirExists(t, filepath.Join(dir, sharedFlowAudioID+".mxl-flow"))
 }
@@ -144,7 +151,7 @@ func TestOpenWriter_OpensAVideoFlowWithOtherHintsAsItIs(t *testing.T) {
 	dir, inst := hintsDomain(t)
 	leftover(t, dir, sharedFlowVideoDef, `{"maxSyncBatchSizeHint":540,"maxCommitBatchSizeHint":540}`, false)
 
-	w, err := openWriter(inst, dir, sharedFlowVideoDef, placeholder.Hints{Sync: 1080, Commit: 1080}, nil)
+	w, err := openWriter(inst, dir, sharedFlowVideoDef, placeholder.Hints{Sync: 1080, Commit: 1080}, 1000, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	assert.Equal(t, placeholder.Hints{Sync: 540, Commit: 540}, syncCommit(w))
@@ -211,7 +218,7 @@ func TestReconcile_ReplacesALiveAudioTargetWithOtherHints(t *testing.T) {
 func TestOpenWriter_AMismatchedPairOpensWithTheSyncHint(t *testing.T) {
 	dir, inst := hintsDomain(t)
 	flow := &mxlv1alpha1.MxlFlow{Status: mxlv1alpha1.MxlFlowStatus{MaxSyncBatchSizeHint: 960, MaxCommitBatchSizeHint: 400}}
-	w, err := openWriter(inst, dir, sharedFlowAudioDef, placeholder.HintsOf(flow), nil)
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, placeholder.HintsOf(flow), 1000, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
 	assert.Equal(t, placeholder.Hints{Sync: 960, Commit: 480}, syncCommit(w))

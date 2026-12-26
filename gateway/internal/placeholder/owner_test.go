@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/qvest-digital/go-mxl/mxl"
@@ -198,7 +200,7 @@ func TestTakeBackStaysInItsOwnFlow(t *testing.T) {
 	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "flow_def.json"), 0o644))
 	require.NoError(t, os.Chown(dir, producerUID, -1))
 
-	was, err := TakeBack(d, "f")
+	was, err := TakeBack(d, "f", producerUID)
 	require.NoError(t, err)
 	require.Equal(t, producerUID, was)
 	requireOwner(t, dir, 0)
@@ -212,17 +214,157 @@ func TestTakeBackStaysInItsOwnFlow(t *testing.T) {
 	// Another producer's flow behind a symlink, and one that is written.
 	require.NoError(t, GiveTo(d, "f", producerUID))
 	require.NoError(t, os.Symlink(dir, filepath.Join(d, "link.mxl-flow")))
-	_, err = TakeBack(d, "link")
+	_, err = TakeBack(d, "link", producerUID)
 	require.Error(t, err)
 	require.Error(t, GiveTo(d, "link", strangerUID))
 	saved := foreignWriters
 	foreignWriters = func(string) (int, error) { return 1, nil }
 	t.Cleanup(func() { foreignWriters = saved })
-	_, err = TakeBack(d, "f")
+	_, err = TakeBack(d, "f", producerUID)
 	require.ErrorIs(t, err, errLocalWriter)
 	require.Equal(t, producerUID, owner(dir))
 	require.NoError(t, GiveTo(d, "f", strangerUID))
 	require.Equal(t, producerUID, owner(dir), "gave away a flow that is not the gateway's")
+}
+
+// A directory of another uid is replaced, as that uid may still write
+// into files it opened, and so is a copy whose flow changed its owner.
+// Neither what is in it nor its names stop the gateway.
+func TestCopyOfAnotherUIDIsReplaced(t *testing.T) {
+	needsRoot(t)
+	h := newDomain(t)
+	require.NoError(t, os.Chmod(h.dir, 0o777))
+	inst, w, _, err := openAs(t, h, strangerUID)
+	require.NoError(t, err)
+	require.NoError(t, w.Detach())
+	t.Cleanup(func() { _ = inst.Close() })
+	var held *os.File
+	asUID(t, strangerUID, func() {
+		held, err = os.OpenFile(filepath.Join(flowDir(h), "data"), os.O_RDWR, 0)
+		require.NoError(t, err)
+		require.NoError(t, os.Mkdir(filepath.Join(flowDir(h), "\xff"), 0o755))
+	})
+	defer func() { _ = held.Close() }()
+
+	f := flow(ownedOrigin(producerUID))
+	m := newManager(t, h, f)
+	inode := func() uint64 {
+		i, err := os.Stat(filepath.Join(flowDir(h), "data"))
+		require.NoError(t, err)
+		return i.Sys().(*syscall.Stat_t).Ino
+	}
+	old := inode()
+	reconcileFlow(t, m)
+	require.Equal(t, []string{flowID}, m.Held())
+	require.NotEqual(t, old, inode())
+	requireOwner(t, flowDir(h), producerUID)
+
+	old = inode()
+	require.NoError(t, m.Client.Get(context.Background(), types.NamespacedName{Name: flowID}, f))
+	f.Status.Locations = []mxlv1alpha1.MxlFlowLocation{ownedOrigin(strangerUID)}
+	require.NoError(t, m.Client.Status().Update(context.Background(), f))
+	reconcileFlow(t, m)
+	require.NotEqual(t, old, inode())
+	requireOwner(t, flowDir(h), strangerUID)
+
+	// The owner of a held placeholder swaps its definition for a FIFO.
+	def := filepath.Join(flowDir(h), "flow_def.json")
+	asUID(t, strangerUID, func() {
+		require.NoError(t, os.Remove(def))
+		require.NoError(t, syscall.Mkfifo(def, 0o644))
+	})
+	reconcileFlow(t, m)
+	require.Equal(t, []string{flowID}, m.Held())
+	_, err = ReadDefinition(flowDir(h))
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		left, err := filepath.Glob(filepath.Join(h.dir, asidePrefix+"*"))
+		return err == nil && len(left) == 0
+	}, 5*time.Second, 10*time.Millisecond, "a replaced copy stayed")
+}
+
+// Whatever a tenant puts at a flow's name, held or not, the gateway
+// neither waits for it nor follows it nor gives the flow up.
+func TestAnythingAtTheFlowsNameIsReplaced(t *testing.T) {
+	needsRoot(t)
+	for name, plant := range map[string]func(path, other string) error{
+		"fifo":    func(path, _ string) error { return syscall.Mkfifo(path, 0o666) },
+		"symlink": func(path, other string) error { return os.Symlink(other, path) },
+		"closed":  func(path, _ string) error { return os.Mkdir(path, 0o700) },
+		"deep": func(path, _ string) error {
+			return os.MkdirAll(filepath.Join(path, strings.Repeat("d/", 200)), 0o700)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDomain(t)
+			require.NoError(t, os.Chmod(h.dir, 0o777|os.ModeSticky))
+			other := filepath.Join(h.dir, "other")
+			require.NoError(t, os.Mkdir(other, 0o755))
+			m := newManager(t, h, flow(ownedOrigin(producerUID)))
+			put := func(uid uintptr) {
+				var err error
+				asUID(t, uid, func() { err = plant(flowDir(h), other) })
+				require.NoError(t, err)
+			}
+			put(strangerUID)
+			reconcileFlow(t, m)
+			require.Equal(t, []string{flowID}, m.Held())
+			requireOwner(t, flowDir(h), producerUID)
+
+			// The owner may rename its copy away.
+			var err error
+			asUID(t, producerUID, func() { err = os.Rename(flowDir(h), filepath.Join(h.dir, "away")) })
+			require.NoError(t, err)
+			put(strangerUID)
+			reconcileFlow(t, m)
+			require.Equal(t, []string{flowID}, m.Held())
+			requireOwner(t, flowDir(h), producerUID)
+			requireOwner(t, other, 0)
+		})
+	}
+}
+
+// Only a directory of a known other owner is replaced: before a uid is
+// published, one of another uid may be a copy given away earlier, which
+// readers have open. A producer's that is written is left to it.
+func TestCopyIsKeptWhileItsOwnerIsUnknown(t *testing.T) {
+	needsRoot(t)
+	h := newDomain(t)
+	m := newManager(t, h, flow(ownedOrigin(producerUID)))
+	reconcileFlow(t, m)
+	m.leaveAll(logr.Discard())
+	before, err := os.Stat(filepath.Join(flowDir(h), "data"))
+	require.NoError(t, err)
+
+	m = newManager(t, h, flow(origin))
+	reconcileFlow(t, m)
+	after, err := os.Stat(filepath.Join(flowDir(h), "data"))
+	require.NoError(t, err)
+	require.True(t, os.SameFile(before, after))
+	require.NoError(t, GiveTo(h.dir, flowID, producerUID))
+	reconcileFlow(t, m)
+	require.Equal(t, []string{flowID}, m.Held())
+
+	saved := foreignWriters
+	foreignWriters = func(string) (int, error) { return 1, nil }
+	t.Cleanup(func() { foreignWriters = saved })
+	_, err = Foreign(h.dir, flowID, strangerUID)
+	require.ErrorIs(t, err, errLocalWriter)
+}
+
+// A take-back that fails changes nothing, so the next one checks again.
+func TestFailedTakeBackLeavesTheOwner(t *testing.T) {
+	needsRoot(t)
+	d := t.TempDir()
+	dir := filepath.Join(d, "f.mxl-flow")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, strings.Repeat("d/", maxDepth+2)), 0o755))
+	require.NoError(t, os.Chown(dir, producerUID, -1))
+	for range 2 {
+		_, err := TakeBack(d, "f", producerUID)
+		require.Error(t, err)
+	}
+	require.NoError(t, RemoveTree(dir))
+	require.NoDirExists(t, dir)
 }
 
 func TestOwnerOf(t *testing.T) {
@@ -231,6 +373,8 @@ func TestOwnerOf(t *testing.T) {
 	f := flow(a, b)
 	f.Status.OriginNode = "node-c"
 	require.Equal(t, 8, OwnerOf(f))
+	f.Status.Locations[1].OwnerUID = nil
+	require.Equal(t, os.Geteuid(), OwnerOf(f), "took the uid of another Origin")
 	require.Equal(t, os.Geteuid(), OwnerOf(flow(origin)))
 	ready := ownedOrigin(9)
 	ready.Phase = mxlv1alpha1.MxlFlowLocationReady

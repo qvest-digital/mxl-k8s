@@ -1,13 +1,18 @@
 package placeholder
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/qvest-digital/mxl-k8s/api/mxlfs"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
@@ -25,150 +30,290 @@ import (
 var errLocalWriter = errors.New("a process on this node writes the flow")
 
 // OwnerOf returns the uid that owns flow on its origin node, and this
-// process's own while no agent has published one.
+// process's own while the agent there has not published one.
 func OwnerOf(flow *mxlv1alpha1.MxlFlow) int {
-	uid, found := os.Geteuid(), false
 	for _, loc := range flow.Status.Locations {
-		if loc.Phase != mxlv1alpha1.MxlFlowLocationOrigin || loc.OwnerUID == nil {
+		if loc.Phase != mxlv1alpha1.MxlFlowLocationOrigin ||
+			flow.Status.OriginNode != "" && loc.NodeName != flow.Status.OriginNode {
 			continue
 		}
-		if !found || loc.NodeName == flow.Status.OriginNode {
-			uid, found = int(*loc.OwnerUID), true
+		if loc.OwnerUID != nil {
+			return int(*loc.OwnerUID)
 		}
+		break
 	}
-	return uid
+	return os.Geteuid()
+}
+
+// Foreign reports whether what flow id's name in domain leads to is no
+// copy of the gateway's: no directory, or one of neither this process nor
+// owner. It is replaced and never adopted, as its owner may keep files of
+// it open for writing. While owner is not known, which OwnerOf answers
+// with this process's uid, any directory may be a copy given away before.
+// One another process here writes is a producer's: errLocalWriter.
+func Foreign(domain, id string, owner int) (bool, error) {
+	dir, was, err := openFlow(domain, id)
+	if errors.Is(err, errNoDirectory) {
+		return true, nil
+	}
+	if dir == nil || err != nil {
+		return false, err
+	}
+	defer func() { _ = dir.Close() }()
+	if !foreign(was, owner) {
+		return false, nil
+	}
+	// One closed to this process serves nobody, so no error is reported.
+	if n, _ := foreignWriters(filepath.Join(fdPath(dir), "data")); n > 0 {
+		return false, errLocalWriter
+	}
+	return true, nil
+}
+
+func foreign(was, owner int) bool {
+	self := os.Geteuid()
+	return owner != self && was != self && was != owner
 }
 
 // GiveTo makes uid the owner of flow id in domain. Only a flow this
 // process's uid owns is given.
 func GiveTo(domain, id string, uid int) error {
-	if uid == os.Geteuid() {
+	self := os.Geteuid()
+	if uid == self {
 		return nil
 	}
-	root, owner, err := openFlow(domain, id)
-	if root == nil || err != nil {
+	dir, was, err := openFlow(domain, id)
+	if dir == nil || err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	if was != self {
+		return nil
+	}
+	root, err := os.OpenRoot(fdPath(dir))
+	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if owner != os.Geteuid() {
-		return nil
-	}
-	// A directory goes after its content: from then on uid can replace
-	// what is in it, and this process would follow.
-	var dirs []string
-	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			dirs = append(dirs, path)
-			return nil
-		}
-		return root.Lchown(path, uid, -1)
-	})
-	if err != nil {
+	if err := chownDir(root, ".", uid, false, maxDepth); err != nil {
 		return fmt.Errorf("give flow to uid %d: %w", uid, err)
-	}
-	for _, dir := range slices.Backward(dirs) {
-		if err := root.Lchown(dir, uid, -1); err != nil {
-			return fmt.Errorf("give flow to uid %d: %w", uid, err)
-		}
 	}
 	return nil
 }
 
 // TakeBack makes this process's uid the owner of flow id in domain again
-// and returns the uid that was. A flow another process here writes is
-// left alone.
-func TakeBack(domain, id string) (was int, err error) {
+// and returns the uid that was. A flow that is Foreign, and one another
+// process here writes, is refused.
+func TakeBack(domain, id string, owner int) (was int, err error) {
 	self := os.Geteuid()
-	root, was, err := openFlow(domain, id)
-	if root == nil || err != nil {
+	dir, was, err := openFlow(domain, id)
+	if dir == nil || err != nil {
 		return self, err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = dir.Close() }()
 	if was == self {
 		return self, nil
 	}
-	if n, err := foreignWriters(filepath.Join(domain, id+".mxl-flow", "data")); err != nil {
+	if foreign(was, owner) {
+		return was, fmt.Errorf("take flow back: it belongs to uid %d", was)
+	}
+	if n, err := foreignWriters(filepath.Join(fdPath(dir), "data")); err != nil {
 		return was, fmt.Errorf("take flow back: %w", err)
 	} else if n > 0 {
 		return was, fmt.Errorf("take flow back: %w", errLocalWriter)
 	}
-	// A directory goes before its content, which its owner could swap
-	// under this process until then.
-	err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
+	if err := takeDir(dir, maxDepth); err != nil {
+		// Left as it was, so that the next attempt checks the content
+		// again.
+		return was, fmt.Errorf("take flow back: %w", errors.Join(err, chownFile(dir, was)))
+	}
+	return was, nil
+}
+
+// takeDir makes this process's uid the owner of dir and of all in it.
+func takeDir(dir *os.File, depth int) error {
+	// Before its content, which its owner could swap until then.
+	if err := chownFile(dir, os.Geteuid()); err != nil {
+		return err
+	}
+	if err := os.Chmod(fdPath(dir), 0o755); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(fdPath(dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return chownDir(root, ".", os.Geteuid(), true, depth)
+}
+
+// maxDepth is above the depth of a flow directory, which is one.
+const maxDepth = 4
+
+// chownDir makes uid the owner of dir and of all in it: of dir first when
+// it is taken, and last when it is given, as the owner of a directory can
+// swap what is in it. fs.WalkDir does not do: it refuses names that are
+// not UTF-8, which an owner can create. It fails on directories nested
+// deeper than depth, which would hold the gateway up.
+func chownDir(root *os.Root, dir string, uid int, take bool, depth int) error {
+	if depth < 0 {
+		return errors.New("directories nested too deep")
+	}
+	if take {
+		if err := root.Lchown(dir, uid, -1); err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if err := root.Lchown(path, self, -1); err != nil {
-				return err
-			}
-			return root.Chmod(path, 0o755)
+		if err := root.Chmod(dir, 0o755); err != nil {
+			return err
 		}
-		info, err := d.Info()
+	}
+	f, err := root.Open(dir)
+	if err != nil {
+		return err
+	}
+	names, err := f.Readdirnames(-1)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		info, err := root.Lstat(path)
 		if err != nil {
 			return err
 		}
 		// libmxl creates neither links nor special files. A hard link may
 		// be another producer's file, and opening a FIFO blocks.
-		if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.Mode().IsRegular() || st.Nlink != 1 {
-			return root.Remove(path)
+		st, ok := info.Sys().(*syscall.Stat_t)
+		switch {
+		case info.IsDir():
+			err = chownDir(root, path, uid, take, depth-1)
+		case !ok || !info.Mode().IsRegular() || st.Nlink != 1:
+			err = root.Remove(path)
+		default:
+			err = root.Lchown(path, uid, -1)
+			if err == nil && take {
+				err = root.Chmod(path, 0o644)
+			}
 		}
-		if err := root.Lchown(path, self, -1); err != nil {
+		if err != nil {
 			return err
 		}
-		return root.Chmod(path, 0o644)
-	})
-	if err != nil {
-		return was, fmt.Errorf("take flow back: %w", err)
 	}
-	return was, nil
+	if take {
+		return nil
+	}
+	return root.Lchown(dir, uid, -1)
+}
+
+// asidePrefix is the one of libmxl's own temporary directories, which
+// domaingc sweeps, so one a gateway did not get to remove goes there.
+const asidePrefix = ".mxl-tmp-"
+
+// SetAside removes whatever flow id's name in domain leads to. The name
+// is free at once. The content, which can be another uid's and of any
+// depth, is removed in the background.
+func SetAside(domain, id string) error {
+	aside := filepath.Join(domain, asidePrefix+"aside-"+rand.Text())
+	if err := os.Rename(filepath.Join(domain, id+".mxl-flow"), aside); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	go func() {
+		if err := RemoveTree(aside); err != nil {
+			log.Log.WithName("placeholder").Error(err, "remove a flow directory set aside", "path", aside)
+		}
+	}()
+	return nil
+}
+
+// RemoveTree removes path, whichever uid owns it and what is in it.
+func RemoveTree(path string) error {
+	dir, _, err := openDir(path)
+	if err == nil {
+		err = takeDir(dir, math.MaxInt)
+		_ = dir.Close()
+	}
+	if errors.Is(err, errNoDirectory) {
+		err = nil
+	}
+	return errors.Join(err, os.RemoveAll(path))
+}
+
+// maxDefinition is far above any flow definition.
+const maxDefinition = 1 << 20
+
+// ReadDefinition returns the definition the flow directory dir was built
+// from. The directory's owner can replace the file, so it is neither
+// followed as a link nor waited for as a FIFO, nor read without end.
+func ReadDefinition(dir string) ([]byte, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "flow_def.json"), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxDefinition {
+		return nil, fmt.Errorf("%s is not a flow definition", f.Name())
+	}
+	return io.ReadAll(io.LimitReader(f, maxDefinition))
 }
 
 // Close closes w, a writer on flow id in domain. libmxl removes the flow
 // with its last writer, which takes its ownership; a flow another writer
 // here keeps goes back to its owner.
 func Close(w interface{ Close() error }, domain, id string) error {
-	was, _ := TakeBack(domain, id)
+	was, _ := TakeBack(domain, id, os.Geteuid())
 	err := w.Close()
 	return errors.Join(err, GiveTo(domain, id, was))
 }
 
-// openFlow opens the directory of flow id in domain and returns its
-// owner. The root is nil for a flow the domain does not list: on mxlfs a
-// lookup of one waits for it to appear.
-func openFlow(domain, id string) (*os.Root, int, error) {
+// errNoDirectory is what a flow's name leads to when it is no directory.
+var errNoDirectory = errors.New("not a directory")
+
+// openFlow opens the directory of flow id in domain, see openDir. The
+// file is nil for a flow the domain does not list: on mxlfs a lookup of
+// one waits for it to appear.
+func openFlow(domain, id string) (*os.File, int, error) {
 	listed, err := mxlfs.Listed(domain, id+".mxl-flow")
 	if err != nil || !listed {
 		return nil, 0, err
 	}
-	dir := filepath.Join(domain, id+".mxl-flow")
-	root, err := os.OpenRoot(dir)
+	dir, uid, err := openDir(filepath.Join(domain, id+".mxl-flow"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, 0, nil
 	}
+	return dir, uid, err
+}
+
+// openDir returns a handle on the directory path, which works without
+// access to it, and its owner. Any process can put anything at the path,
+// so it is neither followed as a link nor waited for as a FIFO.
+func openDir(path string) (*os.File, int, error) {
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
+		return nil, 0, &fs.PathError{Op: "open", Path: path, Err: err}
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
 		return nil, 0, err
 	}
-	// A Root follows a symlink at its own name, which may lead to another
-	// producer's flow or out of the domain.
-	info, err := root.Stat(".")
-	if err == nil {
-		var named fs.FileInfo
-		if named, err = os.Lstat(dir); err == nil && !os.SameFile(named, info) {
-			err = fmt.Errorf("%s is not the flow's own directory", dir)
-		}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		_ = unix.Close(fd)
+		return nil, 0, fmt.Errorf("%s: %w", path, errNoDirectory)
 	}
-	if err != nil {
-		_ = root.Close()
-		return nil, 0, err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		_ = root.Close()
-		return nil, 0, fmt.Errorf("%s: no owner", dir)
-	}
-	return root, int(st.Uid), nil
+	return os.NewFile(uintptr(fd), path), int(st.Uid), nil
+}
+
+// fdPath leads to the file f has open, whatever its name is by now.
+func fdPath(f *os.File) string { return fmt.Sprintf("/proc/self/fd/%d", f.Fd()) }
+
+func chownFile(f *os.File, uid int) error {
+	return unix.Fchownat(int(f.Fd()), "", uid, -1, unix.AT_EMPTY_PATH)
 }
