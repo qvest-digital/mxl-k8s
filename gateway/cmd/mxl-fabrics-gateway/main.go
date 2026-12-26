@@ -319,8 +319,8 @@ func run(args []string) error {
 			if inst := h.MXL(); inst != nil {
 				sweeper.Collector = inst
 			}
-			sweepers.Add(1)
-			go func() { defer sweepers.Done(); _ = sweeper.Start(ctx) }()
+			sweepers.Go(func() { _ = sweeper.Start(ctx) })
+			sweepers.Go(func() { sweeper.RemoveEmptied(ctx) })
 		})
 		<-ctx.Done()
 		return nil

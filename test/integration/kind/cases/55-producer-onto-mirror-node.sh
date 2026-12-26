@@ -45,6 +45,9 @@ pinned=0
 # and the collision deterministic rather than a matter of which worker
 # the scheduler happens to pick.
 #
+# It runs as another uid than the gateway, whose copy it opens for
+# writing.
+#
 # awk rather than a sed newline substitution: GNU sed accepts \n in
 # the replacement, BSD sed does not, and the suite has to read the
 # same on either.
@@ -52,7 +55,11 @@ pin_writer() {
   local node="$1" manifest
   manifest="$(mktemp)"
   awk -v node="$node" '
-    /^spec:$/ && !done { print; print "  nodeName: " node; done = 1; next }
+    /^spec:$/ && !done {
+      print; print "  nodeName: " node
+      print "  securityContext:"; print "    runAsUser: 65532"
+      done = 1; next
+    }
     { print }
   ' "$WRITER_MANIFEST" > "$manifest"
   grep -q "nodeName: ${node}" "$manifest" || {

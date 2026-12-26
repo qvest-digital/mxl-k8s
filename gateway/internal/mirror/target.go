@@ -1120,7 +1120,22 @@ func (r *TargetReconciler) openTargetDispatch(key types.NamespacedName, domain s
 // with other hints is removed and created anew, as clearOtherGeometry
 // does for another geometry; one another writer still holds fails the
 // open until it is released.
+//
+// The copy is shared with every uid, so a producer that comes to this
+// node can take it over. One that cannot be shared still serves readers.
 func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, retire func(domain, id string)) (*mxl.Writer, error) {
+	writer, err := openWriterWithHints(inst, domain, flowDef, hints, retire)
+	if err != nil {
+		return nil, err
+	}
+	id, _ := flowIDFromDef(flowDef)
+	if err := placeholder.ShareFlow(domain, id); err != nil {
+		log.Log.WithName("target").Error(err, "a producer of another uid cannot take the copy over", "flowID", id)
+	}
+	return writer, nil
+}
+
+func openWriterWithHints(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, retire func(domain, id string)) (*mxl.Writer, error) {
 	writer, _, err := inst.NewWriterOpts(flowDef, hints.Options())
 	if err != nil {
 		return nil, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)

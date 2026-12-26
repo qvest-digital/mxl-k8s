@@ -12,7 +12,8 @@
 // A placeholder stops being one in one of two ways. A mirror fills it, and
 // the target reconciler calls Filled. Or a process on this node opens it
 // as a writer, a producer whose flow happened to be absent here: the
-// local writer wins, and the gateway gives the flow up to it.
+// local writer wins, and the gateway gives the flow up to it. ShareFlow
+// lets a producer of any uid do so.
 //
 // libmxl opens a flow that exists instead of creating it, whatever
 // geometry it was asked for, so a placeholder of a geometry the flow no
@@ -358,6 +359,10 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 		return reconcile.Result{}, fmt.Errorf("create placeholder: %w", err)
 	}
 	e.writer, e.cfg = w, w.Config()
+	// A placeholder only its own uid can write still serves readers.
+	if err := ShareFlow(domain, e.id); err != nil {
+		l.Error(err, "a producer of another uid cannot take the placeholder over", "domain", domain)
+	}
 
 	m.mu.Lock()
 	if m.held == nil {
