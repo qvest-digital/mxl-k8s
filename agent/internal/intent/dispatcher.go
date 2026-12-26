@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/qvest-digital/mxl-k8s/agent/internal/podlookup"
 	"github.com/qvest-digital/mxl-k8s/api/mxlfs"
 	"github.com/qvest-digital/mxl-k8s/api/selection"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
@@ -210,6 +211,32 @@ func (e *notMultiDomainError) Error() string {
 // RetryAfter is how long until the request is worth asking again.
 func (e *notMultiDomainError) RetryAfter() time.Duration { return notMultiDomainRetry }
 
+// passingRetry is how long a request that ended on a passingError waits
+// before it asks again.
+const passingRetry = 2 * time.Second
+
+// passingError is a request that ended on a state that could pass later: an
+// API call that failed, by the API server or by the client's rate limiter,
+// which says nothing about the flow or the pod, or an origin whose Lease
+// expired, which its node renews once it reaches the API server again.
+type passingError struct{ err error }
+
+func (e *passingError) Error() string { return e.err.Error() }
+
+func (e *passingError) Unwrap() error { return e.err }
+
+// RetryAfter is how long until the request is worth asking again.
+func (e *passingError) RetryAfter() time.Duration { return passingRetry }
+
+// passing marks err as one that could pass later. The API server refusing
+// the object itself is an answer, and stays final.
+func passing(err error) error {
+	if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+		return err
+	}
+	return &passingError{err: err}
+}
+
 // ErrMirrorNotReady is Materialize's answer when the mirror exists and did
 // not become ready in time: the gateway still fills it, so the request need
 // not be made again.
@@ -293,12 +320,15 @@ func (d *Dispatcher) Materialize(ctx context.Context, pid int32, path string) er
 	}
 	if !res.Found {
 		if res.AllStale {
-			return errors.New("all Origin locations have an expired Lease")
+			return passing(errors.New("all Origin locations have an expired Lease"))
 		}
 		return ErrFlowNotKnown
 	}
 
 	if podErr != nil {
+		if errors.Is(podErr, podlookup.ErrList) {
+			podErr = passing(podErr)
+		}
 		return fmt.Errorf("pod lookup: %w", podErr)
 	}
 	// The open trigger checks this too, but passes on a pid whose pod it
@@ -458,9 +488,13 @@ func (d *Dispatcher) resolveSourceNode(ctx context.Context, ref mxlv1alpha1.Flow
 		if apierrors.IsNotFound(err) {
 			return mxlv1alpha1.OriginResolution{}, nil
 		}
-		return mxlv1alpha1.OriginResolution{}, err
+		return mxlv1alpha1.OriginResolution{}, passing(err)
 	}
-	return mxlv1alpha1.ResolveOrigin(&flow, d.leaseFreshness(ctx))
+	res, err := mxlv1alpha1.ResolveOrigin(&flow, d.leaseFreshness(ctx))
+	if err != nil {
+		return res, passing(err)
+	}
+	return res, nil
 }
 
 // leaseFreshness adapts the dispatcher's LeaseChecker to the callback
@@ -540,7 +574,7 @@ func (d *Dispatcher) ensureMirror(ctx context.Context, ref mxlv1alpha1.FlowRef, 
 		return &existing, nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return nil, err
+		return nil, passing(err)
 	}
 
 	if ref.Domain != "" {
@@ -557,7 +591,10 @@ func (d *Dispatcher) ensureMirror(ctx context.Context, ref mxlv1alpha1.FlowRef, 
 	d.limitMu.Lock()
 	defer d.limitMu.Unlock()
 	if err := d.admit(ctx, pod, ref); err != nil {
-		d.refuse(ctx, ref, pod, err)
+		var limit *LimitError
+		if errors.As(err, &limit) {
+			d.refuse(ctx, ref, pod, err)
+		}
 		return nil, err
 	}
 
@@ -585,10 +622,10 @@ func (d *Dispatcher) ensureMirror(ctx context.Context, ref mxlv1alpha1.FlowRef, 
 	}
 	if err := d.Client.Create(ctx, desired); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
-			return nil, err
+			return nil, passing(err)
 		}
 		if err := d.Client.Get(ctx, types.NamespacedName{Namespace: pod.GetNamespace(), Name: name}, &existing); err != nil {
-			return nil, err
+			return nil, passing(err)
 		}
 		return &existing, nil
 	}
@@ -623,7 +660,7 @@ func (d *Dispatcher) admit(ctx context.Context, pod metav1.Object, ref mxlv1alph
 	var mirrors mxlv1alpha1.MxlFlowMirrorList
 	if err := d.Client.List(ctx, &mirrors,
 		client.MatchingLabels{mxlv1alpha1.LabelCreatedByIntent: d.NodeName}); err != nil {
-		return fmt.Errorf("count on-demand mirrors: %w", err)
+		return fmt.Errorf("count on-demand mirrors: %w", passing(err))
 	}
 	node, own := 0, 0
 	for _, m := range mirrors.Items {
@@ -843,7 +880,7 @@ func (d *Dispatcher) nodeCapabilities(ctx context.Context, nodeName string) (mxl
 		if apierrors.IsNotFound(err) {
 			return mxlv1alpha1.MxlNodeCapabilitiesStatus{}, nil
 		}
-		return mxlv1alpha1.MxlNodeCapabilitiesStatus{}, err
+		return mxlv1alpha1.MxlNodeCapabilitiesStatus{}, passing(err)
 	}
 	return caps.Status, nil
 }

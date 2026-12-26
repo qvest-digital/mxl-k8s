@@ -291,7 +291,7 @@ func TestAHungListEndsAtTheListTimeout(t *testing.T) {
 	select {
 	case err := <-done:
 		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "list pods: ")
+		require.ErrorIs(t, err, ErrList)
 	case <-time.After(5 * time.Second):
 		t.Fatal("a List with no deadline hung the lookup")
 	}

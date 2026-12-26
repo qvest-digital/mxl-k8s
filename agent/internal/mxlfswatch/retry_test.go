@@ -399,6 +399,39 @@ func TestAReopenAfterARequestEndedStartsANewOne(t *testing.T) {
 	require.Equal(t, 2, m.count())
 }
 
+type unavailable struct{}
+
+func (unavailable) Error() string             { return "api server unavailable" }
+func (unavailable) RetryAfter() time.Duration { return 200 * time.Millisecond }
+
+// Requests that fail together, as when the client's rate limiter ends them,
+// do not ask again together, or they would end the same way again.
+func TestRequestsRefusedTogetherAskAgainApart(t *testing.T) {
+	d := domainWithPlaceholder(t)
+	const n = 20
+	var mu sync.Mutex
+	var again []time.Time
+	m := &scripted{errs: slices.Repeat([]error{unavailable{}}, n)}
+	// The process is looked up when a request starts and right before it
+	// is made again.
+	lookups := map[int32]int{}
+	tr := retryTrigger(t, d, m, func(pid int32) (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if lookups[pid]++; lookups[pid] == 2 {
+			again = append(again, time.Now())
+		}
+		return "4242", true
+	})
+	for pid := int32(1); pid < n; pid++ {
+		require.True(t, tr.Handle(context.Background(),
+			fanotify.Open{PID: pid, Path: filepath.Join(d, id+".mxl-flow", "grains", "data.0")}))
+	}
+	openRing(t, tr, d, n)
+	require.Len(t, again, n)
+	require.Greater(t, again[n-1].Sub(again[0]), 50*time.Millisecond, "the requests asked again together")
+}
+
 // podsByPID is the agent's pod lookup: the UID from /proc, the pod from
 // a List of the node's pods, which it counts as the API call it is.
 type podsByPID struct {
