@@ -115,7 +115,7 @@ Helm chart published as an OCI artefact:
 <!-- x-release-please-start-version -->
 ```sh
 helm install mxl oci://ghcr.io/qvest-digital/mxl-k8s/charts/mxl-k8s \
-  --version 1.1.0-rc.72 \
+  --version 1.1.0-rc.73 \
   --namespace mxl-system --create-namespace
 ```
 <!-- x-release-please-end -->
@@ -347,7 +347,7 @@ cluster runs, copies it out of an `initContainer` instead:
 spec:
   initContainers:
     - name: install-intent-shim
-      image: ghcr.io/qvest-digital/mxl-k8s/shim:v1.1.0-rc.72 # x-release-please-version
+      image: ghcr.io/qvest-digital/mxl-k8s/shim:v1.1.0-rc.73 # x-release-please-version
       volumeMounts:
         - name: intent-shim
           mountPath: /shared
