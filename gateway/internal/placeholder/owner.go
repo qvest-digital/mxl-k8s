@@ -29,8 +29,11 @@ import (
 // errLocalWriter is why a copy is not taken back.
 var errLocalWriter = errors.New("a process on this node writes the flow")
 
-// OwnerOf returns the uid that owns flow on its origin node, and this
-// process's own while the agent there has not published one.
+// NotKnown is the owner of a flow without an Origin, and of one whose
+// origin node's agent has not published it. No uid has this value.
+const NotKnown = -1
+
+// OwnerOf returns the uid that owns flow on its origin node, or NotKnown.
 func OwnerOf(flow *mxlv1alpha1.MxlFlow) int {
 	for _, loc := range flow.Status.Locations {
 		if loc.Phase != mxlv1alpha1.MxlFlowLocationOrigin ||
@@ -42,14 +45,14 @@ func OwnerOf(flow *mxlv1alpha1.MxlFlow) int {
 		}
 		break
 	}
-	return os.Geteuid()
+	return NotKnown
 }
 
 // Foreign reports whether what flow id's name in domain leads to is no
 // copy of the gateway's: no directory, or one of neither this process nor
 // owner. It is replaced and never adopted, as its owner may keep files of
-// it open for writing. While owner is not known, which OwnerOf answers
-// with this process's uid, any directory may be a copy given away before.
+// it open for writing. While owner is NotKnown, any directory may be a
+// copy given away before.
 // One another process here writes is a producer's: errLocalWriter.
 func Foreign(domain, id string, owner int) (bool, error) {
 	dir, was, err := openFlow(domain, id)
@@ -72,14 +75,14 @@ func Foreign(domain, id string, owner int) (bool, error) {
 
 func foreign(was, owner int) bool {
 	self := os.Geteuid()
-	return owner != self && was != self && was != owner
+	return owner != NotKnown && owner != self && was != self && was != owner
 }
 
 // GiveTo makes uid the owner of flow id in domain. Only a flow this
-// process's uid owns is given.
+// process's uid owns is given, and to NotKnown none.
 func GiveTo(domain, id string, uid int) error {
 	self := os.Geteuid()
-	if uid == self {
+	if uid == self || uid == NotKnown {
 		return nil
 	}
 	dir, was, err := openFlow(domain, id)
