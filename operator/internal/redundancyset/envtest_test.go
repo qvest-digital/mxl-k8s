@@ -70,6 +70,13 @@ func TestRedundancySetAgainstAnAPIServer(t *testing.T) {
 			{"output id in another domain than the member", func(s map[string]any) {
 				s["members"] = []any{ref(memberA), map[string]any{"flowID": output, "domain": "studio"}}
 			}, ""},
+			{"skew budget", func(s map[string]any) { s["skewBudget"] = "1m0.5s" }, ""},
+			{"unset skew budget of a typed client", func(s map[string]any) { s["skewBudget"] = "0s" }, ""},
+			{"skew budget that is not a duration", func(s map[string]any) { s["skewBudget"] = "abc" }, "skewBudget"},
+			{"skew budget without a unit", func(s map[string]any) { s["skewBudget"] = "40" }, "skewBudget"},
+			{"empty skew budget", func(s map[string]any) { s["skewBudget"] = "" }, "skewBudget"},
+			{"negative skew budget", func(s map[string]any) { s["skewBudget"] = "-1s" }, "skewBudget"},
+			{"skew budget beyond a duration", func(s map[string]any) { s["skewBudget"] = "9999999h" }, "skewBudget"},
 		}
 		for i, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -84,6 +91,9 @@ func TestRedundancySetAgainstAnAPIServer(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.wantErr)
 			})
 		}
+
+		// One set the typed client cannot decode would fail this.
+		require.NoError(t, env.Client.List(ctx, &mxlv1alpha1.MxlFlowRedundancySetList{}))
 
 		var got mxlv1alpha1.MxlFlowRedundancySet
 		require.NoError(t, env.Client.Get(ctx, types.NamespacedName{Name: "schema-a"}, &got))

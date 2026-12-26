@@ -156,8 +156,17 @@ spec:
                   SkewBudget is how long a grain or sample range may be late from
                   every member before it is published as missing. It bounds the
                   latency a member outage adds; members further apart than this lose
-                  grains. Defaults to 40ms.
+                  grains. Defaults to 40ms, which 0s means as well: a typed client that
+                  leaves the field unset sends that.
+
+                  Checked by the API server: a value the schema admitted but the
+                  typed client cannot decode fails every List of redundancy sets, and
+                  one author's set would stop all others.
                 type: string
+                x-kubernetes-validations:
+                - message: skewBudget must be a duration such as 40ms
+                  rule: self.matches('^([0-9]+([.][0-9]+)?(ns|us|ms|s|m|h))+$') &&
+                    duration(self) >= duration('0s')
             required:
             - members
             - output
