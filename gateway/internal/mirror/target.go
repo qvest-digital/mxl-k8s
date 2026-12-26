@@ -1935,7 +1935,7 @@ func runTargetSampleProgressLoop(
 // does not advance past the last committed head, which libmxl would
 // reject. The remote write carrying it has already landed in the
 // ring, so the range is stale, not lost -- the mirror's source
-// retransmitted or overlapped it, or a sibling mirror of the flow
+// retransmitted it, or a sibling mirror of the flow
 // committed it -- and the only work left is to consume the arrival so
 // the ingress can move on. sharedFlow.commitSamples decides it from
 // libmxl's rejection and the head it tracks, because libmxl answers

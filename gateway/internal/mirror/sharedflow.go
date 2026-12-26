@@ -72,16 +72,23 @@ func (f *sharedFlow) commitGrain(writer *mxl.Writer, idx uint64, tracker commitT
 	return c, err
 }
 
-// commitSamples commits an arrived sample run. A run libmxl rejects
-// while it does not advance past the last committed head -- the source
-// retransmitted or overlapped it, or a sibling committed it first --
-// returns errSamplesAlreadyCommitted and is recorded as commitGrain
-// records a grain. libmxl stays the authority on rejection: the tracked
+// commitSamples commits an arrived sample run. Of a run that starts
+// behind the last committed head and ends past it, the part past the head
+// is committed: the runs of two mirrors of one flow need not start at the
+// same index, and a run dropped whole leaves a gap, which libmxl fills
+// with silence when the next one is committed. A run libmxl rejects
+// while it does not advance past that head -- the source retransmitted
+// it, or a sibling committed it first -- returns
+// errSamplesAlreadyCommitted and is recorded as commitGrain records a
+// grain. libmxl stays the authority on rejection: the tracked
 // head only labels one, because it outlives the writer, and a writer
 // reopened after the source rewound accepts what it would refuse.
 func (f *sharedFlow) commitSamples(writer *mxl.Writer, head uint64, count int, tracker commitTracker) (uint64, error) {
 	f.mu.Lock()
 	n, err := commitArrivedSamples(writer, head, count)
+	if errors.Is(err, mxl.ErrInvalidArg) && f.haveHead && head > f.lastHead && head-f.lastHead < uint64(count) {
+		n, err = commitArrivedSamples(writer, head, int(head-f.lastHead))
+	}
 	now := time.Now()
 	if err == nil {
 		f.lastCommitAt = now
@@ -90,7 +97,7 @@ func (f *sharedFlow) commitSamples(writer *mxl.Writer, head uint64, count int, t
 		f.mu.Unlock()
 		return n, nil
 	}
-	behind := f.haveHead && (head <= f.lastHead || head-uint64(count) < f.lastHead)
+	behind := f.haveHead && head <= f.lastHead
 	last := f.lastCommitAt
 	f.mu.Unlock()
 	if !errors.Is(err, mxl.ErrInvalidArg) || !behind {
