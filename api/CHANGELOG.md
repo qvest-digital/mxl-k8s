@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.66](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.65...api/v1.1.0-rc.66) (2026-12-26)
+
+
+### Bug Fixes
+
+* **gateway:** give a held flow to its producer's uid alone ([#536](https://github.com/qvest-digital/mxl-k8s/issues/536)) ([1025f7f](https://github.com/qvest-digital/mxl-k8s/commit/1025f7f249cbc1d01ee35f652c83c287a8b4d1de))
+
 ## [1.1.0-rc.65](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.64...api/v1.1.0-rc.65) (2026-12-25)
 
 
