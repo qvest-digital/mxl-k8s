@@ -159,6 +159,13 @@ The agent creates and mounts the domain as uid 0, so a process running
 as uid 0 owns the directory and is not restricted by the sticky bit:
 1777 protects flows only from writers that do not run as root.
 
+The flows the gateway creates in a domain, placeholders and mirrored
+copies, are writable for every uid under either mode. A producer that
+comes to a node holding such a copy of its flow opens it and takes it
+over, whichever uid it runs as. A pod with write access to the domain
+can therefore write into the copies there and remove their content, also
+once a producer took one over.
+
 See [`charts/mxl-k8s/README.md`](../charts/mxl-k8s/README.md) for the
 full values reference, override examples (RDMA, private registry,
 IRSA), and the FluxCD `HelmRelease` snippet.

@@ -520,7 +520,12 @@ agent:
     # gateway.podSecurityContext.runAsUser sets another uid. A flow
     # directory another uid created, such as an abandoned scaffold or a
     # leftover of another geometry, is one the gateway cannot empty under
-    # either mode: libmxl gives other uids no write access to it.
+    # either mode: libmxl gives other uids no write access to it. The
+    # flows the gateway creates, placeholders and mirrored copies, are
+    # writable for every uid under either mode, so a producer that comes
+    # to the node can take its flow over: 1777 does not keep a pod with
+    # write access to the domain from writing into those or removing
+    # their content, also once a producer took one over.
     domainMode: ""
     # @schema
     # pattern: ^/.+

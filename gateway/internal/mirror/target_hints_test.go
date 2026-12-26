@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -96,6 +97,22 @@ func TestOpenWriter_RecreatesAnAudioFlowWithOtherHints(t *testing.T) {
 	t.Cleanup(func() { _ = w.Close() })
 	assert.Equal(t, producerHints, syncCommit(w))
 	assert.Equal(t, []string{dir + "|" + sharedFlowAudioID}, retired)
+}
+
+// A producer of any uid can take a mirror's copy over, one created anew
+// for other hints too.
+func TestOpenWriter_SharesTheCopyWithEveryUID(t *testing.T) {
+	dir, inst := hintsDomain(t)
+	leftover(t, dir, sharedFlowAudioDef, "", false)
+	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	id, _ := flowIDFromDef(sharedFlowAudioDef)
+	for _, name := range []string{"data", "channels"} {
+		info, err := os.Stat(filepath.Join(dir, id+".mxl-flow", name))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o666), info.Mode().Perm(), name)
+	}
 }
 
 func TestOpenWriter_LeavesAFlowAnotherWriterHolds(t *testing.T) {
