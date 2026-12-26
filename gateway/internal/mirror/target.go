@@ -1058,8 +1058,13 @@ func (r *TargetReconciler) openTarget(key types.NamespacedName, domain string, i
 	// apply, which the source reads back from targetMaxSyncBatchSizeHint.
 	// Given to its producer's uid on every way out, as a placeholder or a
 	// sibling mirror may hold the flow when this open fails.
+	// Without an Origin, as when the producer stopped, it goes back to the
+	// uid it had: a producer of that uid can start on this node next.
+	writer, was, err := openWriter(mxlInst, handles.DomainPath(), flowDef, in.hints, in.owner, r.Retire)
+	if in.owner == placeholder.NotKnown {
+		in.owner = was
+	}
 	defer in.give(handles.DomainPath())
-	writer, err := openWriter(mxlInst, handles.DomainPath(), flowDef, in.hints, in.owner, r.Retire)
 	if err != nil {
 		return nil, err
 	}
@@ -1151,35 +1156,37 @@ func (r *TargetReconciler) openTargetDispatch(key types.NamespacedName, domain s
 // open until it is released.
 //
 // A copy given to its producer's uid is taken back first; openTarget
-// gives it away again. One of any other uid than owner is replaced.
-func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, owner int, retire func(domain, id string)) (*mxl.Writer, error) {
+// gives it away again. One of any other uid than owner is replaced. The
+// uid the copy had is returned on an error too.
+func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, owner int, retire func(domain, id string)) (w *mxl.Writer, was int, err error) {
 	id, _ := flowIDFromDef(flowDef)
+	was = placeholder.NotKnown
 	if foreign, err := placeholder.Foreign(domain, id, owner); err != nil {
-		return nil, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
+		return nil, was, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
 	} else if foreign {
 		if err := clearFlowDir(filepath.Join(domain, id+flowDirSuffix), retire, errOtherOwner); err != nil {
-			return nil, err
+			return nil, was, err
 		}
 	}
-	if _, err := placeholder.TakeBack(domain, id, owner); err != nil {
-		return nil, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
+	if was, err = placeholder.TakeBack(domain, id, owner); err != nil {
+		return nil, was, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
 	}
 	writer, _, err := inst.NewWriterOpts(flowDef, hints.Options())
 	if err != nil {
-		return nil, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)
+		return nil, was, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)
 	}
 	if !hints.Differ(writer.Config()) {
-		return writer, nil
+		return writer, was, nil
 	}
 	_ = writer.Close()
 	if err := clearFlowDir(filepath.Join(domain, id+".mxl-flow"), retire, errOtherHints); err != nil {
-		return nil, err
+		return nil, was, err
 	}
 	writer, _, err = inst.NewWriterOpts(flowDef, hints.Options())
 	if err != nil {
-		return nil, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)
+		return nil, was, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)
 	}
-	return writer, nil
+	return writer, was, nil
 }
 
 // standDown yields a target to a process on this node that writes its

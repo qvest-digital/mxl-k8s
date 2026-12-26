@@ -374,9 +374,9 @@ func TestOwnerOf(t *testing.T) {
 	f.Status.OriginNode = "node-c"
 	require.Equal(t, 8, OwnerOf(f))
 	f.Status.Locations[1].OwnerUID = nil
-	require.Equal(t, os.Geteuid(), OwnerOf(f), "took the uid of another Origin")
-	require.Equal(t, os.Geteuid(), OwnerOf(flow(origin)))
+	require.Equal(t, NotKnown, OwnerOf(f), "took the uid of another Origin")
+	require.Equal(t, NotKnown, OwnerOf(flow(origin)))
 	ready := ownedOrigin(9)
 	ready.Phase = mxlv1alpha1.MxlFlowLocationReady
-	require.Equal(t, os.Geteuid(), OwnerOf(flow(ready)))
+	require.Equal(t, NotKnown, OwnerOf(flow(ready)))
 }
