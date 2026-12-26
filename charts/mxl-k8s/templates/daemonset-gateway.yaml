@@ -26,6 +26,7 @@ probes, update strategy, service account -- stays shared.
 {{- end -}}
 {{- /*
 Build the effective capability list for the gateway container.
+CHOWN gives the flow copies the gateway creates to their producer's uid.
 rdma.enabled implies IPC_LOCK, which exempts the providers' memory
 registrations from RLIMIT_MEMLOCK. Users may add more via
 containerSecurityContext.capabilities.add.
@@ -40,7 +41,7 @@ read as 0 by int, turning its wait off without a word.
 {{- fail (printf "gateway%s.rdma.wait.seconds must be a non-negative integer, not %v" (ternary (printf ".variants.%s" $variant) "" (ne $variant "")) $waitSeconds) -}}
 {{- end -}}
 {{- $numa := include "mxlk8s.numa.mode" $ctx -}}
-{{- $caps := list -}}
+{{- $caps := list "CHOWN" -}}
 {{- if $g.rdma.enabled -}}
   {{- $caps = append $caps "IPC_LOCK" -}}
 {{- end -}}

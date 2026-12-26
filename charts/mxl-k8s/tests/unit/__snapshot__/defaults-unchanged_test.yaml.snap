@@ -186,6 +186,7 @@ renders every gateway variant unchanged with mxlfs:
                 allowPrivilegeEscalation: false
                 capabilities:
                   add:
+                    - CHOWN
                     - IPC_LOCK
                   drop:
                     - ALL
@@ -343,6 +344,8 @@ renders every gateway variant unchanged with mxlfs:
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
+                  add:
+                    - CHOWN
                   drop:
                     - ALL
                 readOnlyRootFilesystem: true
@@ -492,6 +495,7 @@ renders every gateway variant unchanged with mxlfs:
                 allowPrivilegeEscalation: false
                 capabilities:
                   add:
+                    - CHOWN
                     - IPC_LOCK
                   drop:
                     - ALL
@@ -734,6 +738,8 @@ renders the agent and gateway unchanged at defaults:
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
+                  add:
+                    - CHOWN
                   drop:
                     - ALL
                 readOnlyRootFilesystem: true
@@ -980,6 +986,8 @@ renders the agent and gateway unchanged with mxlfs:
               securityContext:
                 allowPrivilegeEscalation: false
                 capabilities:
+                  add:
+                    - CHOWN
                   drop:
                     - ALL
                 readOnlyRootFilesystem: true
@@ -1224,6 +1232,7 @@ renders the agent and gateway unchanged with rdma:
                 allowPrivilegeEscalation: false
                 capabilities:
                   add:
+                    - CHOWN
                     - IPC_LOCK
                   drop:
                     - ALL
@@ -1444,6 +1453,7 @@ renders the site's own init containers unchanged with mxlfs:
                 allowPrivilegeEscalation: false
                 capabilities:
                   add:
+                    - CHOWN
                     - IPC_LOCK
                   drop:
                     - ALL

@@ -320,7 +320,6 @@ func run(args []string) error {
 				sweeper.Collector = inst
 			}
 			sweepers.Go(func() { _ = sweeper.Start(ctx) })
-			sweepers.Go(func() { sweeper.RemoveEmptied(ctx) })
 		})
 		<-ctx.Done()
 		return nil

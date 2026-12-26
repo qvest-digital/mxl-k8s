@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -99,20 +100,33 @@ func TestOpenWriter_RecreatesAnAudioFlowWithOtherHints(t *testing.T) {
 	assert.Equal(t, []string{dir + "|" + sharedFlowAudioID}, retired)
 }
 
-// A producer of any uid can take a mirror's copy over, one created anew
-// for other hints too.
-func TestOpenWriter_SharesTheCopyWithEveryUID(t *testing.T) {
+// A copy given to its producer's uid is opened, replaced and removed
+// again. The test shows that only without CAP_DAC_OVERRIDE, as the
+// gateway runs.
+func TestOpenWriter_ReopensACopyItGaveAway(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to give a flow away")
+	}
 	dir, inst := hintsDomain(t)
 	leftover(t, dir, sharedFlowAudioDef, "", false)
-	w, err := openWriter(inst, dir, sharedFlowAudioDef, producerHints, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = w.Close() })
+	in := targetOpenInputs{flowDef: sharedFlowAudioDef, owner: 1000}
 	id, _ := flowIDFromDef(sharedFlowAudioDef)
-	for _, name := range []string{"data", "channels"} {
-		info, err := os.Stat(filepath.Join(dir, id+".mxl-flow", name))
+	flow := filepath.Join(dir, id+".mxl-flow")
+	for _, hints := range []placeholder.Hints{{}, producerHints} {
+		in.give(dir)
+		info, err := os.Stat(filepath.Join(flow, "data"))
 		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o666), info.Mode().Perm(), name)
+		require.EqualValues(t, 1000, info.Sys().(*syscall.Stat_t).Uid)
+		require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+
+		w, err := openWriter(inst, dir, sharedFlowAudioDef, hints, nil)
+		require.NoError(t, err)
+		require.False(t, hints.Differ(w.Config()))
+		require.NoError(t, w.Detach())
 	}
+	in.give(dir)
+	require.NoError(t, osReclaimFS{}.RemoveAll(flow))
+	require.NoDirExists(t, flow)
 }
 
 func TestOpenWriter_LeavesAFlowAnotherWriterHolds(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -619,6 +620,26 @@ func (p *Publisher) releaseLease(ctx context.Context, flowID string) {
 	}
 }
 
+// ownerUID returns the uid that owns flowID's directory, or nil when it
+// cannot be read. It is read from the directory and never from anything
+// in it, which the owner can write.
+func (p *Publisher) ownerUID(flowID string) *int64 {
+	name := flowID + FlowDirSuffix
+	if listed, err := mxlfs.Listed(p.DomainPath, name); err != nil || !listed {
+		return nil
+	}
+	fi, err := os.Lstat(filepath.Join(p.DomainPath, name))
+	if err != nil || !fi.IsDir() {
+		return nil
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	uid := int64(st.Uid)
+	return &uid
+}
+
 // upsertLocation is retried on a conflict: status.locations is read-
 // modify-written by every node's agent concurrently (each node owns
 // only its own slice entry, but all entries live in the same status
@@ -639,6 +660,10 @@ func (p *Publisher) releaseLease(ctx context.Context, flowID string) {
 // flow does not list, returns the empty phase and writes nothing.
 func (p *Publisher) upsertLocation(ctx context.Context, flowID string, phase mxlv1alpha1.MxlFlowLocationPhase, observed, appeared *metav1.Time) (mxlv1alpha1.MxlFlowLocationPhase, error) {
 	written := phase
+	var owner *int64
+	if phase != mxlv1alpha1.MxlFlowLocationStale {
+		owner = p.ownerUID(flowID)
+	}
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		written = phase
 		var obj mxlv1alpha1.MxlFlow
@@ -674,6 +699,10 @@ func (p *Publisher) upsertLocation(ctx context.Context, flowID string, phase mxl
 				} else {
 					obj.Status.Locations[i].Phase = phase
 				}
+				obj.Status.Locations[i].OwnerUID = nil
+				if written == mxlv1alpha1.MxlFlowLocationOrigin {
+					obj.Status.Locations[i].OwnerUID = owner
+				}
 				obj.Status.Locations[i].LastObserved = observed
 				switch {
 				case stale:
@@ -701,6 +730,9 @@ func (p *Publisher) upsertLocation(ctx context.Context, flowID string, phase mxl
 			}
 			if !stale {
 				loc.AppearedAt = appeared
+			}
+			if phase == mxlv1alpha1.MxlFlowLocationOrigin {
+				loc.OwnerUID = owner
 			}
 			obj.Status.Locations = append(obj.Status.Locations, loc)
 		}

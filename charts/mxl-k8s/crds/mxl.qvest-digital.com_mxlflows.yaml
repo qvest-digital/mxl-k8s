@@ -193,6 +193,15 @@ spec:
                     nodeName:
                       description: NodeName is the Kubernetes node this entry describes.
                       type: string
+                    ownerUID:
+                      description: |-
+                        OwnerUID is the uid that owns the flow's directory on this node,
+                        published for the Origin only. The gateways of other nodes give
+                        their copies of the flow to it, so that the producer can take one
+                        over when it moves there and no other uid can write into it.
+                      format: int64
+                      minimum: 0
+                      type: integer
                     phase:
                       description: Phase is the materialization state on this node.
                       enum:

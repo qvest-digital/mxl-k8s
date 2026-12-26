@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -339,6 +340,38 @@ func TestPublishAppeared_MirrorTargetMarksReadyNotOrigin(t *testing.T) {
 			"copy, not an Origin; resolveSourceNode picks Origin to "+
 			"locate the producer, so misclassifying the target as "+
 			"Origin would route downstream lookups at a mirror")
+}
+
+// The gateways of other nodes give their copies to the uid that owns the
+// flow where it is produced. A mirror's copy says nothing about that.
+func TestUpsertLocation_PublishesTheOwnerOfTheOriginOnly(t *testing.T) {
+	domain := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(domain, validFlowID+FlowDirSuffix), 0o755))
+	c := fake.NewClientBuilder().
+		WithScheme(newScheme(t)).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlow{}).
+		WithObjects(existingFlow()).
+		Build()
+	p := &Publisher{Client: c, WriterAttached: writerAttached, DomainPath: domain, NodeName: "n1"}
+	self := int64(os.Getuid())
+	for _, step := range []struct {
+		phase mxlv1alpha1.MxlFlowLocationPhase
+		want  *int64
+	}{
+		{mxlv1alpha1.MxlFlowLocationReady, nil},
+		{mxlv1alpha1.MxlFlowLocationOrigin, &self},
+		// Refused over an Origin, which keeps its owner.
+		{mxlv1alpha1.MxlFlowLocationReady, &self},
+		{mxlv1alpha1.MxlFlowLocationStale, nil},
+	} {
+		_, err := p.upsertLocation(context.Background(), validFlowID, step.phase, nil, nil)
+		require.NoError(t, err)
+		var got mxlv1alpha1.MxlFlow
+		require.NoError(t, c.Get(context.Background(), types.NamespacedName{Name: validFlowID}, &got))
+		i := slices.IndexFunc(got.Status.Locations, func(l mxlv1alpha1.MxlFlowLocation) bool { return l.NodeName == "n1" })
+		require.GreaterOrEqual(t, i, 0)
+		assert.Equal(t, step.want, got.Status.Locations[i].OwnerUID, step.phase)
+	}
 }
 
 // The other half of the same classification. A producer rescheduled

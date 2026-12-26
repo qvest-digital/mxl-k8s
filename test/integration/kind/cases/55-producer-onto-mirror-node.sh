@@ -198,6 +198,13 @@ done
   || fail "${target} still records '${phase:-<none>}' for ${flow} after ${CLAIM_TIMEOUT_SECS}s; the producer attach was never claimed"
 echo "  ${target} claimed Origin for ${flow}"
 
+# The copy went to the producer's uid and to no other.
+owner="$("${KUBECTL[@]}" -n "$NAMESPACE" exec "$WRITER_POD" -c writer -- \
+    find "/run/mxl/domain/${flow}.mxl-flow" -printf '%u %m\n' | sort -u | tr '\n' ',')"
+[ "$owner" = "65532 644,65532 755," ] \
+  || fail "the copy on ${target} has owners and modes '${owner}', expected all of it to be uid 65532 at 644 and 755"
+echo "  the copy on ${target} belongs to the producer's uid"
+
 # Only the Origin renews the Lease, so the claim has to bring one with
 # it or consumers read the new Origin as stale.
 lease="mxl-flow-${flow}-${target}"

@@ -159,12 +159,12 @@ The agent creates and mounts the domain as uid 0, so a process running
 as uid 0 owns the directory and is not restricted by the sticky bit:
 1777 protects flows only from writers that do not run as root.
 
-The flows the gateway creates in a domain, placeholders and mirrored
-copies, are writable for every uid under either mode. A producer that
-comes to a node holding such a copy of its flow opens it and takes it
-over, whichever uid it runs as. A pod with write access to the domain
-can therefore write into the copies there and remove their content, also
-once a producer took one over.
+The gateway gives each flow it creates in a domain, a placeholder or a
+mirrored copy, to the uid that owns the flow on its origin node, with
+the modes libmxl uses. A producer of that uid that comes to a node
+holding such a copy opens it and takes it over; one of another uid fails
+to open it with "Permission denied". The agent publishes the uid in the
+Origin's `status.locations[].ownerUID`.
 
 See [`charts/mxl-k8s/README.md`](../charts/mxl-k8s/README.md) for the
 full values reference, override examples (RDMA, private registry,
