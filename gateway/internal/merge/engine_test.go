@@ -1705,6 +1705,10 @@ func TestEngineLoopCountsAHeldAdvanceWhenDue(t *testing.T) {
 	time.Sleep(5 * maxSleep) // the loop's first look notes the heads
 	least := time.Hour
 	for k := uint64(1); k <= 10; k++ {
+		// The last advance was counted by a pass, and one set right after a
+		// pass waits a whole period to be found. The pauses spread the
+		// advances over that period.
+		time.Sleep(time.Duration(k) * 2 * time.Millisecond)
 		want := rigBase + 480*k
 		set := time.Now()
 		setHead(b, want) // no futex wake: a pass finds it
