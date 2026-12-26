@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.67](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.66...api/v1.1.0-rc.67) (2026-12-26)
+
+
+### Bug Fixes
+
+* **api:** reject a skewBudget that is not a duration ([#540](https://github.com/qvest-digital/mxl-k8s/issues/540)) ([a38838c](https://github.com/qvest-digital/mxl-k8s/commit/a38838c2b49fd270133527f751e3397189ecdb2c))
+
 ## [1.1.0-rc.66](https://github.com/qvest-digital/mxl-k8s/compare/api/v1.1.0-rc.65...api/v1.1.0-rc.66) (2026-12-26)
 
 
