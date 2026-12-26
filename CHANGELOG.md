@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.1.0-rc.72](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.71...v1.1.0-rc.72) (2026-12-26)
+
+
+### Bug Fixes
+
+* **gateway:** replace flow copies another uid created ([#537](https://github.com/qvest-digital/mxl-k8s/issues/537)) ([bb8eca1](https://github.com/qvest-digital/mxl-k8s/commit/bb8eca11450426d124c9351bfb030b39df9b76f3))
+
+
+### Dependencies
+
+* **go-mxl:** update go-mxl to v1.1.0-rc.23 ([#535](https://github.com/qvest-digital/mxl-k8s/issues/535)) ([e74563e](https://github.com/qvest-digital/mxl-k8s/commit/e74563eb06aef6eb3f8ce82d19dd521b3dfbe664))
+
 ## [1.1.0-rc.71](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.70...v1.1.0-rc.71) (2026-12-26)
 
 
