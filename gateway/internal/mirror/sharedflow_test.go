@@ -369,9 +369,9 @@ func TestSharedFlow_SamplesClassifyOnlyRunsBehindTheHeadAsCommitted(t *testing.T
 
 	_, err = flow.commitSamples(second, 960, 480, tracker)
 	require.ErrorIs(t, err, errSamplesAlreadyCommitted, "the sibling's run")
-	_, err = flow.commitSamples(second, 1200, 480, tracker)
-	require.ErrorIs(t, err, errSamplesAlreadyCommitted, "a run overlapping the committed one")
-	assert.Equal(t, []uint64{960, 1200}, tracker.snapshot())
+	_, err = flow.commitSamples(second, 720, 480, tracker)
+	require.ErrorIs(t, err, errSamplesAlreadyCommitted, "a run that ends behind the head")
+	assert.Equal(t, []uint64{960, 720}, tracker.snapshot())
 
 	max, err := second.GetMaxWriteLengthSamples()
 	require.NoError(t, err)
@@ -379,10 +379,41 @@ func TestSharedFlow_SamplesClassifyOnlyRunsBehindTheHeadAsCommitted(t *testing.T
 	_, err = flow.commitSamples(second, 960+uint64(tooLong), tooLong, tracker)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, errSamplesAlreadyCommitted)
-	assert.Equal(t, []uint64{960, 1200}, tracker.snapshot(), "a rejected run is not progress")
+	assert.Equal(t, []uint64{960, 720}, tracker.snapshot(), "a rejected run is not progress")
 
 	_, err = flow.commitSamples(second, 1440, 480, nil)
 	require.NoError(t, err, "the next run commits through the other writer")
+}
+
+// Two mirrors of one audio flow into this node start their runs at
+// different indices, here half a run apart, and either can be ahead.
+// Every sample is committed once: a gap between two commits is silence
+// for the readers.
+func TestSharedFlow_OverlappingRunsOfTwoMirrorsLeaveNoGap(t *testing.T) {
+	a, b := twoWriters(t, sharedFlowAudioDef)
+	flow := &sharedFlow{}
+	const frame = 2 * 4 // channels, float32
+	n, err := flow.commitSamples(a, 4800, 480, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 480*frame, n)
+
+	head := uint64(4800)
+	for _, run := range []struct {
+		w    *mxl.Writer
+		head uint64
+	}{
+		{b, 5040}, {b, 5520}, {a, 5280}, {a, 5760}, {b, 6000}, {a, 6240}, {a, 6720}, {b, 6480}, {b, 6960},
+	} {
+		n, err := flow.commitSamples(run.w, run.head, 480, nil)
+		if run.head <= head {
+			require.ErrorIs(t, err, errSamplesAlreadyCommitted)
+			continue
+		}
+		require.NoError(t, err, "run ending at %d", run.head)
+		require.Equal(t, (run.head-head)*frame, n, "committed up to %d after %d", run.head, head)
+		head = run.head
+	}
+	require.EqualValues(t, 6960, head)
 }
 
 // A grain the commit function reports as already committed must neither
