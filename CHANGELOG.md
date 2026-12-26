@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0-rc.71](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.70...v1.1.0-rc.71) (2026-12-26)
+
+
+### Bug Fixes
+
+* **agent:** ask again when a first mirror request hits an API error ([#531](https://github.com/qvest-digital/mxl-k8s/issues/531)) ([a19337a](https://github.com/qvest-digital/mxl-k8s/commit/a19337a61472cc1501a9da1b6e108611fe34b2a3))
+* **gateway:** give a held flow to its producer's uid alone ([#536](https://github.com/qvest-digital/mxl-k8s/issues/536)) ([1025f7f](https://github.com/qvest-digital/mxl-k8s/commit/1025f7f249cbc1d01ee35f652c83c287a8b4d1de))
+* **gateway:** let a producer of any uid take over a held flow ([#533](https://github.com/qvest-digital/mxl-k8s/issues/533)) ([a08d3f7](https://github.com/qvest-digital/mxl-k8s/commit/a08d3f70a1fba4ba361eb2fd43338ae5449a7385))
+
 ## [1.1.0-rc.70](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.69...v1.1.0-rc.70) (2026-12-25)
 
 
