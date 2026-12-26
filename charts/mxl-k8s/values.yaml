@@ -516,16 +516,14 @@ agent:
     # uid 0 owns the directory and any process running as uid 0 passes
     # that check, with or without capabilities: 1777 protects flows only
     # from writers that do not run as root. The gateway runs as uid 0
-    # with every capability dropped, unless
-    # gateway.podSecurityContext.runAsUser sets another uid. A flow
-    # directory another uid created, such as an abandoned scaffold or a
-    # leftover of another geometry, is one the gateway cannot empty under
-    # either mode: libmxl gives other uids no write access to it. The
-    # flows the gateway creates, placeholders and mirrored copies, are
-    # writable for every uid under either mode, so a producer that comes
-    # to the node can take its flow over: 1777 does not keep a pod with
-    # write access to the domain from writing into those or removing
-    # their content, also once a producer took one over.
+    # with every capability but CAP_CHOWN dropped, unless
+    # gateway.podSecurityContext.runAsUser sets another uid. It gives
+    # each flow it creates, a placeholder or a mirrored copy, to the uid
+    # that owns the flow on its origin node, so a producer of that uid can
+    # take it over when it comes to the node and no other uid but root can
+    # write into it. A gateway of another uid cannot, and a producer that
+    # runs as neither that uid nor root is refused on a node holding such
+    # a copy.
     domainMode: ""
     # @schema
     # pattern: ^/.+
@@ -1097,7 +1095,7 @@ gateway:
     runAsNonRoot: false
     readOnlyRootFilesystem: true
     capabilities:
-      # -- Additional caps beyond what rdma.enabled implies.
+      # -- Additional caps beyond CHOWN and what rdma.enabled implies.
       add: []
       drop: ["ALL"]
   livenessProbe:

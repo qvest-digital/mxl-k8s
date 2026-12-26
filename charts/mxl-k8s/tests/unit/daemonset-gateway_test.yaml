@@ -493,7 +493,7 @@ tests:
   # Under agent.flags.domainMode 1777 the gateway removes the flow
   # directories it created as the domain directory's owner: uid 0, which
   # the agent creates and mounts the domain as, with every capability
-  # dropped. The whole rendered pod and container security context is
+  # but CHOWN dropped. The whole rendered pod and container security context is
   # pinned, gateway and every variant, so a runAsUser at either level or
   # an added FOWNER, which would change which flows it may remove, fails
   # here.
@@ -512,6 +512,7 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+              add: [CHOWN]
 
   - it: runs the efa variant as uid 0 without CAP_FOWNER under a sticky domain
     values:
@@ -533,7 +534,7 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [IPC_LOCK]
+              add: [CHOWN, IPC_LOCK]
 
   - it: runs the verbs variant as uid 0 without CAP_FOWNER under a sticky domain
     values:
@@ -555,7 +556,7 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
-              add: [IPC_LOCK]
+              add: [CHOWN, IPC_LOCK]
 
   - it: runs the tcp variant as uid 0 without CAP_FOWNER under a sticky domain
     values:
@@ -577,3 +578,4 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+              add: [CHOWN]

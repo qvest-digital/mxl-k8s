@@ -12,8 +12,9 @@
 // A placeholder stops being one in one of two ways. A mirror fills it, and
 // the target reconciler calls Filled. Or a process on this node opens it
 // as a writer, a producer whose flow happened to be absent here: the
-// local writer wins, and the gateway gives the flow up to it. ShareFlow
-// lets a producer of any uid do so.
+// local writer wins, and the gateway gives the flow up to it. A
+// placeholder belongs to the uid the flow has on its origin node, so
+// that producer can open it.
 //
 // libmxl opens a flow that exists instead of creating it, whatever
 // geometry it was asked for, so a placeholder of a geometry the flow no
@@ -239,6 +240,7 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 	if e != nil {
 		// A placeholder a mirror fills is that mirror's copy until it goes.
 		if filled {
+			m.give(l, e, &flow)
 			return reconcile.Result{}, nil
 		}
 		// The writer's flock is advisory and does not keep the directory:
@@ -252,6 +254,7 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 		if listed {
 			def, err := onDiskDefinition(filepath.Dir(m.dataPath(e)))
 			if err == nil && hasOrigin(&flow) && SameGeometry(def, flow.Spec.Definition.Raw) && !HintsOf(&flow).Differ(e.cfg) {
+				m.give(l, e, &flow)
 				return reconcile.Result{}, nil
 			}
 			// One a producer here opened is the producer's:
@@ -298,6 +301,9 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 	}
 	if exists {
 		if n, err := foreignWriters(m.dataPath(e)); err != nil || n > 0 {
+			return reconcile.Result{}, err
+		}
+		if _, err := TakeBack(domain, e.id); err != nil {
 			return reconcile.Result{}, err
 		}
 		// libmxl would open a directory of another geometry as it is. One
@@ -359,10 +365,7 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 		return reconcile.Result{}, fmt.Errorf("create placeholder: %w", err)
 	}
 	e.writer, e.cfg = w, w.Config()
-	// A placeholder only its own uid can write still serves readers.
-	if err := ShareFlow(domain, e.id); err != nil {
-		l.Error(err, "a producer of another uid cannot take the placeholder over", "domain", domain)
-	}
+	m.give(l, e, &flow)
 
 	m.mu.Lock()
 	if m.held == nil {
@@ -493,6 +496,14 @@ var (
 
 // hasOrigin reports whether a producer publishes the flow, which is what
 // makes the MxlFlow's definition the geometry it is written in.
+// give makes the placeholder e the origin's owner's. One that stays the
+// gateway's still serves readers.
+func (m *Manager) give(l logr.Logger, e *entry, flow *mxlv1alpha1.MxlFlow) {
+	if err := GiveTo(e.domain, e.id, OwnerOf(flow)); err != nil {
+		l.Error(err, "the producer cannot take the placeholder over", "domain", e.domain)
+	}
+}
+
 func hasOrigin(flow *mxlv1alpha1.MxlFlow) bool {
 	for _, loc := range flow.Status.Locations {
 		if loc.Phase == mxlv1alpha1.MxlFlowLocationOrigin {
@@ -529,7 +540,7 @@ func (m *Manager) release(l logr.Logger, name string) *entry {
 	if e == nil {
 		return nil
 	}
-	_ = e.writer.Close()
+	_ = Close(e.writer, e.domain, e.id)
 	l.Info("dropped placeholder", "domain", e.domain)
 	return e
 }
@@ -553,7 +564,7 @@ func (m *Manager) leaveAll(l logr.Logger) {
 		// created cannot be kept from deleting the flow; it is
 		// released all the same.
 		if err := e.writer.Detach(); errors.Is(err, mxl.ErrNoFlowGuard) {
-			_ = e.writer.Close()
+			_ = Close(e.writer, e.domain, e.id)
 		}
 		l.Info("left placeholder", "flow", name, "domain", e.domain)
 	}

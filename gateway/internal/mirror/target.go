@@ -411,6 +411,21 @@ type targetOpenInputs struct {
 	// iface is the address the mirror's placement names on this node,
 	// empty for an unplaced mirror.
 	iface string
+	// owner is the uid the copy is given to, see placeholder.OwnerOf.
+	owner int
+}
+
+// give makes the copy in domain its producer's, so one that comes to
+// this node can take it over. A copy that stays the gateway's still
+// serves readers.
+func (in targetOpenInputs) give(domain string) {
+	id, ok := flowIDFromDef(in.flowDef)
+	if !ok {
+		return
+	}
+	if err := placeholder.GiveTo(domain, id, in.owner); err != nil {
+		log.Log.WithName("target").Error(err, "the producer cannot take the copy over", "flowID", id)
+	}
 }
 
 // targetEntry holds the live libmxl handles for one target-side
@@ -602,6 +617,16 @@ func (e *targetEntry) abandon() *mxl.Writer {
 		e.ringRelease = nil
 	}
 	return writer
+}
+
+// closeWriter closes w, the entry's writer.
+func (e *targetEntry) closeWriter(w *mxl.Writer) {
+	if e.handles == nil {
+		_ = w.Close()
+		return
+	}
+	dir := mxlfs.FlowDir(e.handles.DomainPath(), e.cfg.Common.ID)
+	_ = placeholder.Close(w, filepath.Dir(dir), strings.TrimSuffix(filepath.Base(dir), flowDirSuffix))
 }
 
 // releaseRing drops the holds on the entry's ring and ends its fill,
@@ -829,6 +854,7 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return res, nil
 	}
 	inputs := targetOpenInputs{flowDef: string(flow.Spec.Definition.Raw), hints: placeholder.HintsOf(&flow), provider: provider,
+		owner: placeholder.OwnerOf(&flow),
 		iface: placedInterface(mirror.Spec.Placement, true)}
 	r.mu.Lock()
 	r.attempts.seed(req.NamespacedName, uint32(mirror.Status.TargetAttemptCount))
@@ -1030,6 +1056,9 @@ func (r *TargetReconciler) openTarget(key types.NamespacedName, domain string, i
 	// entries hold one batch of the copy's sync hint, and the source sends
 	// batches of the origin's. Without published hints libmxl's defaults
 	// apply, which the source reads back from targetMaxSyncBatchSizeHint.
+	// Given to its producer's uid on every way out, as a placeholder or a
+	// sibling mirror may hold the flow when this open fails.
+	defer in.give(handles.DomainPath())
 	writer, err := openWriter(mxlInst, handles.DomainPath(), flowDef, in.hints, r.Retire)
 	if err != nil {
 		return nil, err
@@ -1121,21 +1150,13 @@ func (r *TargetReconciler) openTargetDispatch(key types.NamespacedName, domain s
 // does for another geometry; one another writer still holds fails the
 // open until it is released.
 //
-// The copy is shared with every uid, so a producer that comes to this
-// node can take it over. One that cannot be shared still serves readers.
+// A copy given to its producer's uid is taken back first; openTarget
+// gives it away again.
 func openWriter(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, retire func(domain, id string)) (*mxl.Writer, error) {
-	writer, err := openWriterWithHints(inst, domain, flowDef, hints, retire)
-	if err != nil {
-		return nil, err
-	}
 	id, _ := flowIDFromDef(flowDef)
-	if err := placeholder.ShareFlow(domain, id); err != nil {
-		log.Log.WithName("target").Error(err, "a producer of another uid cannot take the copy over", "flowID", id)
+	if _, err := placeholder.TakeBack(domain, id); err != nil {
+		return nil, fmt.Errorf("%w: %w", errOpenWriterFailed, err)
 	}
-	return writer, nil
-}
-
-func openWriterWithHints(inst *mxl.Instance, domain, flowDef string, hints placeholder.Hints, retire func(domain, id string)) (*mxl.Writer, error) {
 	writer, _, err := inst.NewWriterOpts(flowDef, hints.Options())
 	if err != nil {
 		return nil, fmt.Errorf("%w: NewWriter: %w", errOpenWriterFailed, err)
@@ -1144,7 +1165,6 @@ func openWriterWithHints(inst *mxl.Instance, domain, flowDef string, hints place
 		return writer, nil
 	}
 	_ = writer.Close()
-	id, _ := flowIDFromDef(flowDef)
 	if err := clearFlowDir(filepath.Join(domain, id+".mxl-flow"), retire, errOtherHints); err != nil {
 		return nil, err
 	}
@@ -1360,7 +1380,13 @@ func (osReclaimFS) ForeignWriters(dataPath string) (int, error) {
 
 func (osReclaimFS) ReadDir(dir string) ([]os.DirEntry, error) { return os.ReadDir(dir) }
 
-func (osReclaimFS) RemoveAll(path string) error { return os.RemoveAll(path) }
+func (osReclaimFS) RemoveAll(path string) error {
+	id := strings.TrimSuffix(filepath.Base(path), flowDirSuffix)
+	if _, err := placeholder.TakeBack(filepath.Dir(path), id); err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
+}
 
 // openFabricSide creates the fabrics.Target + TargetInfo on an
 // already-open mxl.Writer. Used both by initial openTarget and by
@@ -2007,6 +2033,9 @@ func clearFlowDir(dir string, retire func(domain, id string), held error) error 
 	if n > 0 {
 		return held
 	}
+	if _, err := placeholder.TakeBack(domain, id); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("remove %s: %w", dir, err)
 	}
@@ -2037,6 +2066,9 @@ func (r *TargetReconciler) replaceOtherGeometry(ctx context.Context, key types.N
 	case placeholder.HintsOf(&flow).Differ(entry.cfg):
 		log.FromContext(ctx).Info("flow changed batch size hints; replacing the target", "flow", flowName)
 	default:
+		if entry.handles != nil {
+			targetOpenInputs{flowDef: entry.def, owner: placeholder.OwnerOf(&flow)}.give(entry.handles.DomainPath())
+		}
 		return
 	}
 	r.closeEntry(key, r.localFlowDisposition(ctx, flowName))
@@ -2258,7 +2290,7 @@ func (r *TargetReconciler) recoverFromFatalError(key types.NamespacedName) {
 		delete(r.targets, key)
 		r.mu.Unlock()
 		if w := entry.abandon(); w != nil {
-			_ = w.Close()
+			entry.closeWriter(w)
 		}
 		return
 	}
@@ -2363,7 +2395,7 @@ func (r *TargetReconciler) dropFailedEntry(key types.NamespacedName, entry *targ
 		return
 	}
 	if writer := entry.abandon(); writer != nil {
-		_ = writer.Close()
+		entry.closeWriter(writer)
 	}
 }
 
@@ -2445,7 +2477,7 @@ func closeTargetHandles(e *targetEntry, disp flowDisposition, grace time.Duratio
 		if disp == keepFlow {
 			_ = writer.Detach()
 		} else {
-			_ = writer.Close()
+			e.closeWriter(writer)
 		}
 	}
 	return true
@@ -2815,7 +2847,7 @@ func (r *TargetReconciler) runFlusher(ctx context.Context, done chan struct{}, k
 				if writer := entry.abandon(); writer != nil {
 					// Invalidates consumer FlowReaders, matching
 					// recoverFromFatalError's failure exit.
-					_ = writer.Close()
+					entry.closeWriter(writer)
 				}
 				return
 			}

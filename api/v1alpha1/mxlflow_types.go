@@ -60,6 +60,14 @@ type MxlFlowLocation struct {
 	// answered "is this copy still being confirmed".
 	// +optional
 	AppearedAt *metav1.Time `json:"appearedAt,omitempty"`
+
+	// OwnerUID is the uid that owns the flow's directory on this node,
+	// published for the Origin only. The gateways of other nodes give
+	// their copies of the flow to it, so that the producer can take one
+	// over when it moves there and no other uid can write into it.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	OwnerUID *int64 `json:"ownerUID,omitempty"`
 }
 
 // MxlFlowSpec defines a logical MXL flow.
