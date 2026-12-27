@@ -115,7 +115,7 @@ const listingFlowID = "5d1a7c2e-3f4b-4e8a-9c6d-2b7e1f0a9d34" // sharedFlowVideoD
 
 // The liveness check runs on every reconcile of a mirror whose source
 // failed and on the flusher's ticks, and the reader opens on every
-// source set-up; all of them on the source side's one worker, and with
+// source set-up; all of them on the source side's few workers, and with
 // the libmxl instance's lock held while libmxl looks the flow up.
 func TestSourceAsksLibmxlOnlyAboutAListedFlow(t *testing.T) {
 	h := shmHandles(t)

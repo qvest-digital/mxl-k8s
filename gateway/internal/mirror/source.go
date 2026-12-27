@@ -22,6 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -191,8 +192,10 @@ type SourceReconciler struct {
 	// sources holds the per-mirror half, keyed by MxlFlowMirror;
 	// shared holds what the mirrors of one flow on one provider have in
 	// common.
-	sources  map[types.NamespacedName]*sourceEntry
-	shared   map[sourceKey]*sharedSource
+	sources map[types.NamespacedName]*sourceEntry
+	shared  map[sourceKey]*sharedSource
+	// readers counts what has a flow open in libmxl, see acquireReader.
+	readers  map[mxlv1alpha1.FlowRef]*flowReaders
 	attempts attemptTable[sourceAddInputs]
 	// redials holds, per mirror, the consecutive re-adds of a target its
 	// loop gave up and the earliest the next one may run. Cleared
@@ -200,9 +203,10 @@ type SourceReconciler struct {
 	// changes.
 	redials map[types.NamespacedName]redial
 
-	// redialEvents brings a mirror whose loop gave its target up back
-	// through the workqueue, so the re-add runs on the controller's
-	// worker for that key and never beside it. Nil sends nothing.
+	// redialEvents brings a mirror whose loop gave its target up, or
+	// whose shared source was torn down, back through the workqueue, so
+	// the re-add runs on the controller's worker for that key and never
+	// beside it. SetupWithManager sets it.
 	redialEvents chan event.GenericEvent
 	// rebuilds counts consecutive reader reopens per shared source. It
 	// outlives the sharedSource the watchdog tears down, so the budget
@@ -231,7 +235,8 @@ func (k sourceKey) ref() mxlv1alpha1.FlowRef {
 // Each mirror opens its own reader and initiator, as every libmxl-fabrics
 // demo runs one reader and one initiator per transfer loop, so neither
 // a target that stops completing nor a reader blocked in a read holds
-// up another mirror.
+// up another mirror. libmxl backs the readers of one flow with one
+// mapping of its ring, see acquireReader.
 type sharedSource struct {
 	key sourceKey
 
@@ -265,6 +270,9 @@ type sharedSource struct {
 
 	// mirrors is the attached set, written under the reconciler's mutex.
 	mirrors map[types.NamespacedName]*sourceEntry
+	// attaching counts the mirrors being attached to it, under the same
+	// mutex. The source stays while there are any.
+	attaching int
 
 	// openedAt is the wall-clock time this FlowReader was opened, and
 	// lastObservedOriginAt the MxlFlow status.locations entry's
@@ -679,22 +687,15 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// rotation and would otherwise stay on the dead ring.
 	if shared != nil && originRotated(shared.lastObservedOriginAt.Load(), originAt, shared.openedAt) {
 		l.Info("flow origin rotated, reopening reader")
-		for _, k := range r.closeSharedSource(skey) {
-			if k == req.NamespacedName {
-				continue
+		for _, k := range r.closeSharedSource(shared) {
+			if k != req.NamespacedName {
+				r.reopenEvicted(ctx, k)
 			}
-			// Every mirror of the source lost its reader. Driving
-			// them here rather than waiting for a watch keeps the
-			// reopen self-contained, for the same reason
-			// rebuildWedgedReader drives its own: the events that
-			// would wake them stop precisely when the producer is in
-			// trouble.
-			r.reopenEvicted(ctx, k)
 		}
 		existing = nil
 	}
-	// Its own stage: an origin rotation reconciles every other mirror of
-	// the flow inline, which is not this mirror's re-add.
+	// Its own stage: an origin rotation stops every mirror of the flow,
+	// which is not this mirror's re-add.
 	sw.lap("originReopen")
 
 	if existing != nil && existing.servesDescriptorOf(&mirror) && existing.dropped.Load() {
@@ -774,8 +775,16 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// live, and opens one when this is the flow's first mirror or the
 	// origin rotation above tore the previous one down.
 	sw.lap("liveCheck")
+	if err := r.acquireReader(ctx, skey.ref()); err != nil {
+		return ctrl.Result{}, err
+	}
+	sw.lap("drain")
 	shared, opened, err := r.openShared(skey, originAt)
 	if err != nil {
+		r.releaseReader(skey.ref())
+		if errors.Is(err, errFlowDraining) {
+			return ctrl.Result{Requeue: true}, nil
+		}
 		return ctrl.Result{}, fmt.Errorf("open reader: %w", err)
 	}
 	sw.lap("open")
@@ -816,7 +825,11 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	link, err := r.opener.attach(shared, info, entry)
 	sw.lap("attach")
 	if err != nil {
+		r.mu.Lock()
+		shared.attaching--
+		r.mu.Unlock()
 		r.releaseIfUnused(shared)
+		r.releaseReader(skey.ref())
 		if errors.Is(err, errAddTargetFailed) {
 			return r.handleAddTargetFailure(ctx, req.NamespacedName, inputs, err)
 		}
@@ -825,26 +838,35 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	entry.link = link
 
 	r.mu.Lock()
+	shared.attaching--
 	if dup := r.sources[req.NamespacedName]; dup != nil {
 		// Another pass attached this mirror first. One that read an
 		// older TargetInfo leaves an entry the flusher publishes nothing
 		// for, so the mirror is looked at again rather than left on it.
 		stale := !dup.servesDescriptorOf(&mirror)
 		r.mu.Unlock()
-		r.opener.detach(link)
+		r.detachLink(entry)
 		r.releaseIfUnused(shared)
 		if stale {
 			return ctrl.Result{Requeue: true}, nil
 		}
 		return ctrl.Result{}, nil
 	}
+	// The source was dropped while this mirror was being attached to it.
+	// Nothing would reopen a mirror left on it, as the checks above judge
+	// the source in r.shared.
+	if r.shared[skey] != shared {
+		r.mu.Unlock()
+		r.detachLink(entry)
+		return ctrl.Result{Requeue: true}, nil
+	}
 	r.sources[req.NamespacedName] = entry
 	shared.attach(entry)
 	targets := len(shared.mirrors)
 	delete(r.attempts, req.NamespacedName)
-	r.mu.Unlock()
-
+	// Before another mirror's rotation can find the entry and stop it.
 	r.startFlusher(entry)
+	r.mu.Unlock()
 
 	l.Info("target added", append([]any{
 		"flowID", mirror.Spec.FlowID,
@@ -855,6 +877,13 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		"took", time.Since(started).String()}, sw.stages...)...)
 	return ctrl.Result{}, nil
 }
+
+// sourceConcurrentReconciles is how many mirrors the source side
+// reconciles at once. Attaching one takes 60 to 250 ms on RDMA hardware,
+// and a producer that comes back has every mirror of its flows attached
+// again: one after another, the last of them misses the sum. The bound is
+// about how much libmxl work runs beside the transfers.
+const sourceConcurrentReconciles = 8
 
 // openSteps is how long opening a shared source took, step by step.
 type openSteps struct {
@@ -882,20 +911,27 @@ func (w *stopwatch) lap(name string) {
 // skip restarts the clock without recording, for work no stage owns.
 func (w *stopwatch) skip() { w.last = time.Now() }
 
+// errFlowDraining is why openShared installs no source, see dropShared.
+var errFlowDraining = errors.New("readers of the flow's previous source are still open")
+
 // openShared returns the shared source for skey, opening one if this
-// is the first mirror to want it. The libmxl work happens outside the
-// reconciler's mutex, so a concurrent opener can win the race; the
-// loser closes what it built and takes the winner's source.
+// is the first mirror to want it, and counts the caller as attaching to
+// it. The libmxl work happens outside the reconciler's mutex, so a
+// concurrent opener can win the race; the loser closes what it built and
+// takes the winner's source. And the flow's last source can be dropped
+// meanwhile: what was opened may then be on the dropped one's ring, and
+// a source installed now would keep the flow from draining.
 func (r *SourceReconciler) openShared(skey sourceKey, originAt *time.Time) (s *sharedSource, opened bool, err error) {
 	r.mu.Lock()
 	if r.shared == nil {
 		r.shared = make(map[sourceKey]*sharedSource)
 	}
-	s = r.shared[skey]
-	r.mu.Unlock()
-	if s != nil {
+	if s = r.shared[skey]; s != nil {
+		s.attaching++
+		r.mu.Unlock()
 		return s, false, nil
 	}
+	r.mu.Unlock()
 
 	s, err = r.opener.open(skey)
 	if err != nil {
@@ -909,34 +945,115 @@ func (r *SourceReconciler) openShared(skey sourceKey, originAt *time.Time) (s *s
 	}
 
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if dup := r.shared[skey]; dup != nil {
-		r.mu.Unlock()
+		dup.attaching++
 		return dup, false, nil
 	}
+	if f := r.readers[skey.ref()]; f != nil && f.idle != nil {
+		return nil, false, errFlowDraining
+	}
+	s.attaching++
 	r.shared[skey] = s
-	r.mu.Unlock()
 	return s, true, nil
 }
 
-// releaseIfUnused drops a shared source no mirror is attached to, which
+// releaseIfUnused drops a shared source no mirror is on or being
+// attached to, which
 // the open path leaves behind whenever the attach that would have been
 // its first fails, so the next attach reads the flow's configuration
 // again.
 func (r *SourceReconciler) releaseIfUnused(s *sharedSource) {
 	r.mu.Lock()
-	if len(s.mirrors) > 0 || r.shared[s.key] != s {
+	if len(s.mirrors) > 0 || s.attaching > 0 || r.shared[s.key] != s {
 		r.mu.Unlock()
 		return
 	}
-	delete(r.shared, s.key)
+	r.dropShared(s)
 	r.mu.Unlock()
 }
 
-// reopenEvicted drives a mirror whose shared source was torn down back
-// through Reconcile so it opens or re-attaches against a fresh reader.
+// flowReaders counts the links on a flow, and the attaches that are to
+// become one. idle is set while they drain and closed when none is left.
+type flowReaders struct {
+	open int
+	idle chan struct{}
+}
+
+// acquireReader counts one more reader of a flow, for releaseReader to
+// take back once it is closed. libmxl has one reader per flow in an
+// instance and hands it to everyone who opens the flow until the last of
+// them closes it, so a reader opened while one on a replaced ring is
+// still open is on the replaced ring too. A flow no source is left of is
+// therefore opened again only after all its readers are closed.
+func (r *SourceReconciler) acquireReader(ctx context.Context, ref mxlv1alpha1.FlowRef) error {
+	for {
+		r.mu.Lock()
+		if r.readers == nil {
+			r.readers = make(map[mxlv1alpha1.FlowRef]*flowReaders)
+		}
+		f := r.readers[ref]
+		if f == nil {
+			f = &flowReaders{}
+			r.readers[ref] = f
+		}
+		if f.idle == nil {
+			f.open++
+			r.mu.Unlock()
+			return nil
+		}
+		idle := f.idle
+		r.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (r *SourceReconciler) releaseReader(ref mxlv1alpha1.FlowRef) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := r.readers[ref]
+	if f == nil {
+		return
+	}
+	if f.open--; f.open > 0 {
+		return
+	}
+	delete(r.readers, ref)
+	if f.idle != nil {
+		close(f.idle)
+	}
+}
+
+// dropShared removes s from r.shared. With the flow's last source gone,
+// the readers still open are being closed, or belong to an attach that
+// will find its source dropped or, without one yet, get none from
+// openShared. Callers hold the reconciler mutex.
+func (r *SourceReconciler) dropShared(s *sharedSource) {
+	delete(r.shared, s.key)
+	for k := range r.shared {
+		if k.ref() == s.key.ref() {
+			return
+		}
+	}
+	if f := r.readers[s.key.ref()]; f != nil && f.idle == nil {
+		f.idle = make(chan struct{})
+	}
+}
+
+// reopenEvicted queues a mirror whose shared source was torn down, so it
+// is attached to a fresh one. Queued rather than left to a watch: the
+// events that would wake it, origin Lease renewals and MxlFlow status
+// writes, stop precisely when the producer is in trouble. And queued
+// rather than reconciled here, so the mirrors of a flow are attached side
+// by side, by as many workers as there are, and not in turn.
 func (r *SourceReconciler) reopenEvicted(ctx context.Context, key types.NamespacedName) {
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
-		ctrl.Log.WithName("source").Error(err, "reopen source mirror", "mirror", key)
+	select {
+	case r.redialEvents <- mirrorEvent(key):
+	case <-ctx.Done():
 	}
 }
 
@@ -1569,8 +1686,8 @@ func (r *SourceReconciler) closeEntry(key types.NamespacedName) {
 	delete(r.sources, key)
 	if entry != nil && entry.shared != nil {
 		s := entry.shared
-		if s.detach(key) && r.shared[s.key] == s {
-			delete(r.shared, s.key)
+		if s.detach(key) && s.attaching == 0 && r.shared[s.key] == s {
+			r.dropShared(s)
 		}
 	}
 	r.mu.Unlock()
@@ -1583,20 +1700,27 @@ func (r *SourceReconciler) closeEntry(key types.NamespacedName) {
 	r.detachLink(entry)
 }
 
-// closeSharedSource tears the whole shared source down, every mirror's
-// link and reader with it, and returns the mirrors that were attached so
-// the caller can drive them back through Reconcile against fresh
-// readers. Used by the paths that invalidate the readers: an origin
-// rotation and the reader-stall rebuild.
-func (r *SourceReconciler) closeSharedSource(skey sourceKey) []types.NamespacedName {
+// closeSharedSource tears s down, every mirror's link and reader with it,
+// and returns the mirrors that were attached so the caller can have them
+// attached to a fresh source. The flow's sources on other providers go
+// too, as they read through the same libmxl reader. Used by the paths
+// that invalidate the readers: an origin rotation and the reader-stall
+// rebuild. It returns none when s was torn down before, by another mirror
+// of the flow that saw the same rotation; the source opened since is not
+// touched.
+func (r *SourceReconciler) closeSharedSource(s *sharedSource) []types.NamespacedName {
 	r.mu.Lock()
-	s := r.shared[skey]
-	if s == nil {
+	if r.shared[s.key] != s {
 		r.mu.Unlock()
 		return nil
 	}
-	delete(r.shared, skey)
-	entries := s.detachAll()
+	var entries []*sourceEntry
+	for k, of := range r.shared {
+		if k.ref() == s.key.ref() {
+			entries = append(entries, of.detachAll()...)
+			r.dropShared(of)
+		}
+	}
 	keys := make([]types.NamespacedName, 0, len(entries))
 	for _, e := range entries {
 		if r.sources[e.key] == e {
@@ -1606,17 +1730,18 @@ func (r *SourceReconciler) closeSharedSource(skey sourceKey) []types.NamespacedN
 	}
 	r.mu.Unlock()
 
-	// Every loop is told to stop first, so their reads, each blocking
-	// for up to sourceReadTimeout, end together rather than in turn.
+	// Side by side: a loop ends its read only after up to
+	// sourceReadTimeout, a target that does not answer holds its link for
+	// up to detachTimeout, and no mirror is attached again before the last
+	// link is gone.
+	var wg sync.WaitGroup
 	for _, e := range entries {
-		if e.link != nil && e.link.cancel != nil {
-			e.link.cancel()
-		}
+		wg.Go(func() {
+			stopFlusher(e)
+			r.detachLink(e)
+		})
 	}
-	for _, e := range entries {
-		stopFlusher(e)
-		r.detachLink(e)
-	}
+	wg.Wait()
 	return keys
 }
 
@@ -1630,19 +1755,20 @@ func (r *SourceReconciler) closeMirrorSource(key types.NamespacedName) []types.N
 		r.closeEntry(key)
 		return []types.NamespacedName{key}
 	}
-	keys := r.closeSharedSource(entry.shared.key)
+	keys := r.closeSharedSource(entry.shared)
 	if !slices.Contains(keys, key) {
 		keys = append(keys, key)
 	}
 	return keys
 }
 
-// detachLink stops one mirror's link.
+// detachLink stops one mirror's link and closes its reader.
 func (r *SourceReconciler) detachLink(e *sourceEntry) {
 	if e.link == nil || r.opener == nil {
 		return
 	}
 	r.opener.detach(e.link)
+	r.releaseReader(e.flowRef())
 }
 
 // stopFlusher stops one mirror's status flusher and waits for it.
@@ -1943,12 +2069,16 @@ func (r *SourceReconciler) enqueueRedial(key types.NamespacedName) bool {
 		return false
 	}
 	select {
-	case r.redialEvents <- event.GenericEvent{Object: &mxlv1alpha1.MxlFlowMirror{
-		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}}:
+	case r.redialEvents <- mirrorEvent(key):
 		return true
 	default:
 		return false
 	}
+}
+
+func mirrorEvent(key types.NamespacedName) event.GenericEvent {
+	return event.GenericEvent{Object: &mxlv1alpha1.MxlFlowMirror{
+		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name}}}
 }
 
 // attachedToReplacedTarget reports whether the mirror now publishes a
@@ -2048,26 +2178,18 @@ func (r *SourceReconciler) dispatchReaderRebuild(key types.NamespacedName) {
 }
 
 // rebuildWedgedReader drops the wedged reader and the links on it and
-// runs one reconcile per mirror to open fresh ones.
+// queues every mirror that was on it to open fresh ones. The whole shared
+// source goes, not just this mirror's link: every mirror's reader was
+// opened on the same flow, so one left on a ring the producer replaced is
+// not alone.
 //
 // Reconcile does the reopen rather than this function: it already
 // owns provider resolution, the AddTarget attempt counter and the
 // flusher handoff, and a second open path here would be a copy of
-// all three that could drift. Driving it directly instead of waiting
-// for a watch keeps the recovery self-contained -- the events that
-// would otherwise wake the reconciler (origin Lease renewals, MxlFlow
-// status writes) all stop precisely when the producer is in trouble.
+// all three that could drift.
 func (r *SourceReconciler) rebuildWedgedReader(ctx context.Context, key types.NamespacedName) {
-	// The whole shared source goes, not just this mirror's link: every
-	// mirror's reader was opened on the same flow, so one left on a ring
-	// the producer replaced is not alone. Each mirror is then driven
-	// back through Reconcile, which re-opens the source once and
-	// attaches the rest to it.
 	for _, k := range r.closeMirrorSource(key) {
-		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: k}); err != nil {
-			ctrl.Log.WithName("source-flush").Error(err, "reopen source reader",
-				"mirror", k)
-		}
+		r.reopenEvicted(ctx, k)
 	}
 }
 
@@ -2293,7 +2415,9 @@ func (r *SourceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The descriptor reaching the cache after the mirror's hash is what
 	// wakes a mirror that waits for it. It shares the mirror's name.
 	b = b.Watches(&mxlv1alpha1.MxlFlowMirrorTarget{}, &handler.EnqueueRequestForObject{})
-	return b.Named("mxlflowmirror-source").Complete(r)
+	return b.Named("mxlflowmirror-source").
+		WithOptions(controller.Options{MaxConcurrentReconciles: sourceConcurrentReconciles}).
+		Complete(r)
 }
 
 // leaseInMxlSystem confines the Lease watch to the namespace the
