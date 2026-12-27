@@ -38,6 +38,14 @@ func hintsDomain(t *testing.T) (string, *mxl.Instance) {
 	inst, err := mxl.NewInstance(dir, "")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = inst.Close() })
+	// What openWriter sets aside is removed in the background, and the
+	// removal of the test's directory fails on one of another uid.
+	t.Cleanup(func() {
+		assert.Eventually(t, func() bool {
+			left, err := filepath.Glob(filepath.Join(dir, ".mxl-tmp-aside-*"))
+			return err == nil && len(left) == 0
+		}, 5*time.Second, time.Millisecond, "a directory set aside was not removed")
+	})
 	return dir, inst
 }
 
