@@ -1010,8 +1010,8 @@ func TestAudioWeighsAMemberHeldForAPublishedGapAtItsLaterZeros(t *testing.T) {
 // The zero-filled range usually arrives before the same samples from a
 // member that commits them later, as a replica holding blocks for
 // evidence does. A member within Skew of the head that has not committed
-// them is waited for up to Tolerance; past that, the zeros are served,
-// and the head does not stall.
+// them is waited for until the leading one is further ahead than Skew
+// allows; past that, the zeros are served, and the head does not stall.
 func TestAudioWaitsForAMemberBehindAZeroFilledRange(t *testing.T) {
 	setup := func() (*Audio, *samples, time.Time) {
 		a := NewAudio(2, 38, 2)
@@ -1032,37 +1032,38 @@ func TestAudioWaitsForAMemberBehindAZeroFilledRange(t *testing.T) {
 		sel, head, wait := a.Step(now)
 		require.Empty(t, sel)
 		require.Equal(t, uint64(20*PageSamples), head, "the zeros were published before the other member could arrive")
-		require.Equal(t, a.Tolerance, wait)
+		require.Zero(t, wait, "only a commit can end the wait")
 		return a, s, now
 	}
 
-	t.Run("it arrives within the tolerance", func(t *testing.T) {
+	t.Run("it arrives within the skew", func(t *testing.T) {
 		a, s, now := setup()
 		s.write(1, 20*PageSamples, 23*PageSamples, content)
 		a.Committed(1, 20*PageSamples, 23*PageSamples)
-		_, head, _ := a.Step(now.Add(a.Tolerance / 2))
+		_, head, _ := a.Step(now.Add(2 * a.Tolerance))
 		require.Equal(t, uint64(23*PageSamples), head)
 		require.Equal(t, []int{1, 1, 0}, a.Current[20:23])
 		require.Equal(t, 0, a.Primary)
 	})
 	t.Run("it does not", func(t *testing.T) {
-		a, _, now := setup()
-		_, head, _ := a.Step(now.Add(a.Tolerance))
-		require.Equal(t, uint64(23*PageSamples), head)
+		a, s, now := setup()
+		s.write(0, 23*PageSamples, 27*PageSamples, content)
+		a.Committed(0, 23*PageSamples, 27*PageSamples)
+		_, head, _ := a.Step(now.Add(2 * a.Tolerance))
+		require.Equal(t, uint64(27*PageSamples), head)
 		require.Equal(t, []int{0, 0, 0}, a.Current[20:23])
 	})
 }
 
-// Members holding the same silence a little apart wait once per stretch
-// of it, not at every batch the later one has not committed yet.
-func TestAudioWaitsOncePerStretchOfSilence(t *testing.T) {
+// Members holding the same silence a little apart delay the output to the
+// later of them and no further, and no page moves off the primary.
+func TestAudioFollowsTheLaterMemberThroughSilence(t *testing.T) {
 	const batch = 480
 	a := NewAudio(2, 38, 2)
 	a.Skew, a.Tolerance = 2048, ToleranceFor(40*time.Millisecond)
 	s := newSamples(2, 2, 38)
 	a.Zeros, a.Content = s.zeros, s.content
 	now := time.Unix(0, 0)
-	waits := 0
 	for b := uint64(10); b < 120; b++ {
 		v := content
 		if b >= 30 && b < 110 {
@@ -1071,20 +1072,113 @@ func TestAudioWaitsOncePerStretchOfSilence(t *testing.T) {
 		for m := range 2 {
 			s.write(m, b*batch, (b+1)*batch, v)
 			a.Committed(m, b*batch, (b+1)*batch)
-			_, _, wait := a.Step(now)
-			if wait > 0 && b >= 30 && b < 110 {
-				waits++
-			}
+			_, head, wait := a.Step(now)
+			require.Zero(t, wait)
+			require.GreaterOrEqual(t, head, (b+uint64(m))*batch)
 			now = now.Add(5 * time.Millisecond) // member 1 commits 5 ms after member 0
 		}
 	}
 	require.Equal(t, uint64(120*batch), a.Head)
-	require.LessOrEqual(t, waits, 1, "a stretch of silence waited more than once")
 	require.Equal(t, 0, a.Primary)
 }
 
-// A late primary whose alternative holds zeros is waited for once: the
-// zeros' wait and the late primary's run on one clock.
+// One member holds zeros, as a replica that must not write does, and the
+// one with the signal commits up to Skew later. The output shows the
+// signal throughout, also around pauses in it: a page it was published
+// from is not moved to the zeros while the next batch may still come, and
+// the head does not pass that member.
+func TestAudioShowsALateMemberOverOneHoldingZeros(t *testing.T) {
+	const batch, ms, from = 480, 48, uint64(10 * PageSamples)
+	type pause struct{ at, n uint64 } // from a page's start
+	for _, late := range []int{0, 11, 21, 30, 39} {
+		for _, apart := range []int{0, 48, 240, 432} {
+			for _, p := range []pause{{}, {1000, 60}, {500, 480}, {500, 4800}} {
+				silent := func(i uint64) bool {
+					at := from + 5*PageSamples + p.at
+					return i >= at && (i-at)%(12*PageSamples) < p.n
+				}
+				t.Run(fmt.Sprintf("%dms late, runs %d apart, pause of %d", late, apart, p.n), func(t *testing.T) {
+					a := NewAudio(2, 38, 2)
+					a.Skew, a.Tolerance = 40*ms, ToleranceFor(40*time.Millisecond)
+					s := newSamples(2, 2, 38)
+					a.Zeros, a.Content = s.zeros, s.content
+					ends := [2]uint64{from, from}
+					for m := range 2 {
+						s.write(m, from-2*PageSamples, from, content)
+						a.Committed(m, from-2*PageSamples, from)
+					}
+					a.Step(time.Unix(0, 0))
+					commit := func(m int, end uint64) {
+						s.write(m, ends[m], end, zero)
+						for i := ends[m]; m == 1 && i < end; i++ {
+							if !silent(i) {
+								s.write(m, i, i+1, content)
+							}
+						}
+						a.Committed(m, ends[m], end)
+						ends[m] = end
+					}
+					for tick := 1; tick < 1000; tick++ { // of 1 ms
+						if n := tick*ms - apart; n > 0 && n%batch == 0 {
+							commit(0, from+uint64(tick*ms))
+						}
+						if n := (tick - late) * ms; n > 0 && n%batch == 0 {
+							commit(1, from+uint64(n))
+						}
+						a.Step(time.Unix(0, 0).Add(time.Duration(tick) * time.Millisecond))
+						require.LessOrEqual(t, a.Head, ends[1], "the head passed a member within the skew")
+						for i := max(from, a.Head-min(a.Head, 2*PageSamples)); i < a.Head; i++ {
+							if a.Current[i/PageSamples%a.Pages] != 1 && !silent(i) {
+								t.Fatalf("sample %d is not the signal at %d ms", i, tick)
+							}
+						}
+					}
+					require.Greater(t, a.Head, from+900*ms)
+				})
+			}
+		}
+	}
+}
+
+// A member that stays further behind than Skew allows does not hold the
+// output back.
+func TestAudioDoesNotWaitForAMemberBeyondTheSkew(t *testing.T) {
+	const batch, late = 480, 7 // batches, 70 ms
+	a := NewAudio(2, 38, 2)
+	a.Skew, a.Tolerance = 1920, ToleranceFor(40*time.Millisecond)
+	s := newSamples(2, 2, 38)
+	a.Zeros, a.Content = s.zeros, s.content
+	for b := uint64(10); b < 100; b++ {
+		s.write(0, b*batch, (b+1)*batch, zero)
+		a.Committed(0, b*batch, (b+1)*batch)
+		if b >= 10+late {
+			s.write(1, (b-late)*batch, (b-late+1)*batch, zero)
+			a.Committed(1, (b-late)*batch, (b-late+1)*batch)
+		}
+		_, head, _ := a.Step(time.Unix(0, 0).Add(time.Duration(b) * 10 * time.Millisecond))
+		if b > 20 {
+			require.Equal(t, (b+1)*batch, head)
+		}
+	}
+}
+
+// Two mirrors of a member's flow into one node report runs that overlap.
+// No sample is missing, so the member is served.
+func TestAudioServesAMemberWhoseRunsOverlap(t *testing.T) {
+	a := NewAudio(2, 38, 2)
+	a.Skew, a.Tolerance = 2048, ToleranceFor(40*time.Millisecond)
+	end := uint64(10 * PageSamples)
+	for range 40 {
+		a.Committed(0, end, end+480)
+		end += 240
+		_, head, _ := a.Step(time.Unix(0, 0))
+		require.Equal(t, end+240, head)
+		require.Equal(t, 0, a.Current[(head-1)/PageSamples%a.Pages])
+	}
+}
+
+// A late primary whose alternative holds zeros is waited for once, not
+// for another Tolerance after the zeros' wait.
 func TestAudioWaitsForALatePrimaryOverZerosOnce(t *testing.T) {
 	a := NewAudio(2, 38, 2)
 	a.Skew, a.Tolerance = 2048, ToleranceFor(40*time.Millisecond)
@@ -1101,11 +1195,13 @@ func TestAudioWaitsForALatePrimaryOverZerosOnce(t *testing.T) {
 	a.Committed(1, 20*PageSamples, 21*PageSamples)
 	_, head, wait := a.Step(now)
 	require.Equal(t, uint64(20*PageSamples), head)
-	require.Equal(t, a.Tolerance, wait)
+	require.Zero(t, wait)
 
+	s.write(1, 21*PageSamples, 25*PageSamples, zero)
+	a.Committed(1, 21*PageSamples, 25*PageSamples)
 	_, head, wait = a.Step(now.Add(a.Tolerance))
 	require.Zero(t, wait, "the late primary was waited for a second time")
-	require.Equal(t, uint64(21*PageSamples), head)
+	require.Equal(t, uint64(25*PageSamples), head, "the primary is further behind than Skew allows")
 }
 
 // Digital silence on every member is content like any other: nothing is
