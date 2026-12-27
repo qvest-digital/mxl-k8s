@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -257,6 +258,10 @@ type sharedSource struct {
 	// poll is how often a loop with nothing to send probes the head,
 	// zero for a continuous flow's default.
 	interval, poll time.Duration
+
+	// producerFrom is where a continuous flow's transfer loops start at
+	// the earliest; see producerStart.
+	producerFrom uint64
 
 	// mirrors is the attached set, written under the reconciler's mutex.
 	mirrors map[types.NamespacedName]*sourceEntry
@@ -1160,6 +1165,10 @@ func (o *libmxlOpener) open(key sourceKey) (*sharedSource, error) {
 			_ = reader.Close()
 			return nil, fmt.Errorf("GetMaxReadLengthSamples: %w", err)
 		}
+		s.producerFrom, err = producerStart(reader, s.maxBatch, cfg.Common.GrainRate)
+		if err != nil {
+			ctrl.Log.WithName("mirror-source").Error(err, "producer's first sample not found, starting at the head", "flowID", key.flowID)
+		}
 	} else if hint := cfg.Common.MaxSyncBatchSizeHint; hint < uint32(mxl.GrainValidSlicesAll) {
 		s.sliceBatch = uint16(hint)
 	}
@@ -1231,7 +1240,7 @@ func (o *libmxlOpener) attach(s *sharedSource, targetInfoStr string, e *sourceEn
 		rate := s.cfg.Common.GrainRate
 		untilIndex := func(index uint64) time.Duration { return time.Duration(mxl.NsUntilIndex(index, rate)) }
 		batch, interval, poll := s.sampleTiming(e.targetSyncHint)
-		go runSampleTransferLoop(ctx, link.done, s.key.flowID, probe,
+		go runSampleTransferLoop(ctx, link.done, s.key.flowID, probe, s.producerFrom,
 			newSampleTransfer(reader, initiator, uint64(s.cfg.Continuous.BufferLength)),
 			progress, initiator.MakeProgressNonBlocking, batch, s.maxBatch, untilIndex, poll, interval, tr)
 	} else {
@@ -1293,6 +1302,62 @@ func newSampleTransfer(r *mxl.Reader, in *fabrics.Initiator, bufferLength uint64
 		}
 		return uint64(count) * frameBytes, nil
 	}
+}
+
+// producerStart returns the head the producer of an audio flow started
+// from, as far as the ring tells. A new ring holds zeros up to its
+// producer's first sample. A ring taken over from a producer that died
+// holds that one's samples there, which are not to be sent under the
+// indices the new one skipped. So unless the ring starts with 10 ms of
+// zeros at the flow's rate, it is the head at this moment: what follows
+// is this producer's. That also holds when the ring cannot be read. A
+// page of it that cannot be (SIGBUS) must not end the gateway.
+func producerStart(r *mxl.Reader, readable uint64, rate mxl.Rational) (from uint64, err error) {
+	rt, err := r.Runtime()
+	if err != nil {
+		return 0, fmt.Errorf("Runtime: %w", err)
+	}
+	head := rt.HeadIndex
+	defer debug.SetPanicOnFault(debug.SetPanicOnFault(true))
+	defer func() {
+		if p := recover(); p != nil {
+			from, err = head, fmt.Errorf("read the ring: %v", p)
+		}
+	}()
+	readable = min(backlogWindow(readable), head)
+	if readable == 0 || rate.Den <= 0 {
+		return head, nil
+	}
+	v, err := r.GetSamplesNonBlocking(head, int(readable))
+	if err != nil {
+		return head, fmt.Errorf("GetSamples(%d,%d): %w", head, readable, err)
+	}
+	zeros := readable
+	for ch := range v.ChannelCount {
+		a, b, err := v.ChannelFragments(ch)
+		if err != nil {
+			return head, fmt.Errorf("ChannelFragments(%d): %w", ch, err)
+		}
+		zeros = min(zeros, leadingZeroSamples(a, b))
+	}
+	if zeros < uint64(rate.Num/(100*rate.Den)) {
+		return head, nil
+	}
+	return head - readable + zeros, nil
+}
+
+// leadingZeroSamples counts the float32 samples in front of the first
+// one that is not zero in the consecutive fragments.
+func leadingZeroSamples(fragments ...[]byte) (n uint64) {
+	for _, f := range fragments {
+		for i, b := range f {
+			if b != 0 {
+				return n + uint64(i/4)
+			}
+		}
+		n += uint64(len(f) / 4)
+	}
+	return n
 }
 
 // sampleTiming is, for a target whose flow has the sync hint target,

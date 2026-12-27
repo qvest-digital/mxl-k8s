@@ -384,6 +384,11 @@ func runTransferLoop(
 	}
 }
 
+// backlogWindow is how far behind the head a loop may start in a window
+// of readable samples: short of all of it, as the head moves on before
+// the first batch is sent.
+func backlogWindow(readable uint64) uint64 { return readable - readable/16 }
+
 // runSampleTransferLoop transfers the samples of a continuous (audio)
 // flow to one mirror's target until ctx is canceled or the target is
 // lost. Closes done on exit.
@@ -396,12 +401,21 @@ func runTransferLoop(
 // Samples are abandoned only once they have left the readable window,
 // maxReadable. A skipped range is not a gap the target can see: the
 // next transfer commits at its own index, so the target's head moves
-// over the range and republishes stale ring content there.
+// over the range, which libmxl fills with silence.
+//
+// Nothing is sent until the head moves by a batch: a producer that pauses
+// has nothing new, and sending its ring again on every connect would make a
+// stalled mirror look alive. The first batch then starts at producerFrom,
+// the head the flow's producer started from as far as known, or as far
+// back as is safe to read: connecting takes 150 ms and more per target,
+// one target after the other, and what the producer wrote meanwhile is
+// still in the ring.
 func runSampleTransferLoop(
 	ctx context.Context,
 	done chan struct{},
 	flowID string,
 	probeRuntime RuntimeProbe,
+	producerFrom uint64,
 	transferSamples SampleTransferFunc,
 	makeProgress, pollProgress ProgressFunc,
 	xferBatch uint64,
@@ -427,7 +441,7 @@ func runSampleTransferLoop(
 		l.Error(err, "initial Runtime")
 		return
 	}
-	lastSent := head0
+	lastSent, moved := head0, false
 	tracker.recordHead(head0, time.Now())
 
 	rec := tracker.source()
@@ -440,6 +454,10 @@ func runSampleTransferLoop(
 			continue
 		}
 		tracker.recordHead(head, time.Now())
+		if !moved && head >= head0+xferBatch {
+			moved = true
+			lastSent = min(head0, max(producerFrom, head-min(head, backlogWindow(agedOut))))
+		}
 		if head < lastSent+xferBatch {
 			// Capped at one batch: untilIndex reads this node's clock,
 			// not the producer's.

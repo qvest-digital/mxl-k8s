@@ -609,7 +609,8 @@ samples, plus 50 ms) after its media timestamp: the writer's lateness.
 `mxl_gateway_source_arrival_seconds` and
 `mxl_gateway_target_commit_seconds` are the library's latency
 histograms against media timestamps, so source and target compare
-directly. The library's other families (`flow_state`,
+directly. Both peak briefly when an audio mirror connects, as it first
+sends what the producer wrote meanwhile. The library's other families (`flow_state`,
 `flow_delivering`, `open_failures_total`, `opens_total`, `lost_total`,
 `age_seconds`, `stalls_total`, `flow_info`) are exported as it renders
 them.

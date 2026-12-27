@@ -247,6 +247,7 @@ func TestRunSampleTransferLoop_RecordsProbedHead(t *testing.T) {
 			cancel()
 			return 4800, nil
 		},
+		fromHead,
 		func(uint64, int) (uint64, error) {
 			t.Error("a head that never advances leaves nothing to transfer")
 			return 0, nil
