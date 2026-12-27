@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,8 +17,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/qvest-digital/go-mxl/fabrics"
@@ -76,7 +80,7 @@ func newFanoutFixture(t *testing.T, mirrors ...*mxlv1alpha1.MxlFlowMirror) *fano
 	}
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}, &mxlv1alpha1.MxlFlow{}).
 		WithObjects(withDescriptors(objs...)...).
 		Build()
 
@@ -326,9 +330,12 @@ func TestSource_ReaderRebuildReopensTheSourceForEveryAttachedMirror(t *testing.T
 	require.NotNil(t, first)
 	oldLinks := []*sourceLink{f.entry("m1").link, f.entry("m2").link}
 
+	f.startWorker(t)
 	f.r.rebuildWedgedReader(context.Background(),
 		types.NamespacedName{Namespace: "ns1", Name: "m1"})
 
+	require.Eventually(t, func() bool { return f.entry("m1") != nil && f.entry("m2") != nil },
+		5*time.Second, time.Millisecond, "every mirror of the source is attached again")
 	assert.Equal(t, int32(2), f.opener.opens.Load(),
 		"the wedged source must be reopened exactly once for the whole flow")
 	for _, l := range oldLinks {
@@ -505,4 +512,392 @@ func TestSource_PlacementMoveRebindsOnlyThatMirror(t *testing.T) {
 	setPlacement("::ffff:192.0.2.129")
 	f.reconcile(t, "m1")
 	assert.Equal(t, int32(3), f.opener.attaches.Load(), "another spelling of the bound address is the same interface")
+}
+
+// rotate publishes the flow's Origin on node-a as appeared at.
+func (f *fanoutFixture) rotate(t *testing.T, flowID string, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	var flow mxlv1alpha1.MxlFlow
+	require.NoError(t, f.c.Get(ctx, types.NamespacedName{Name: flowID}, &flow))
+	flow.Status.Locations = []mxlv1alpha1.MxlFlowLocation{{
+		NodeName: "node-a", Phase: mxlv1alpha1.MxlFlowLocationOrigin, AppearedAt: ptr.To(metav1.NewTime(at)),
+	}}
+	require.NoError(t, f.c.Status().Update(ctx, &flow))
+}
+
+// newRotationFixture has n mirrors, m0 and up, of flow-1 attached.
+func newRotationFixture(t *testing.T, n int) (*fanoutFixture, []string) {
+	t.Helper()
+	var mirrors []*mxlv1alpha1.MxlFlowMirror
+	var names []string
+	for i := range n {
+		names = append(names, fmt.Sprintf("m%d", i))
+		mirrors = append(mirrors, fanoutMirror(names[i], "flow-1", fmt.Sprintf("node-%d", i), fmt.Sprintf("info-%d", i), mxlv1alpha1.ProviderTCP))
+	}
+	f := newFanoutFixture(t, mirrors...)
+	flow := &mxlv1alpha1.MxlFlow{ObjectMeta: metav1.ObjectMeta{Name: "flow-1"}, Spec: mxlv1alpha1.MxlFlowSpec{ID: "flow-1"}}
+	require.NoError(t, f.c.Create(context.Background(), flow))
+	for _, name := range names {
+		f.reconcile(t, name)
+	}
+	return f, names
+}
+
+// Attaching a mirror takes 60 to 250 ms on RDMA hardware. The mirrors of
+// a flow whose producer came back are queued, so that the controller's
+// workers attach them side by side: one after another, in the reconcile
+// that saw the rotation, the last one missed the sum.
+func TestSource_AnOriginRotationQueuesTheOtherMirrors(t *testing.T) {
+	f, _ := newRotationFixture(t, 3)
+	f.r.redialEvents = make(chan event.GenericEvent, 8)
+	f.rotate(t, "flow-1", time.Now().Add(time.Hour))
+
+	f.reconcile(t, "m1")
+
+	assert.NotNil(t, f.entry("m1"))
+	assert.Equal(t, int32(4), f.opener.attaches.Load(), "only the reconciled mirror is attached inline")
+	assert.Equal(t, int32(3), f.opener.detaches.Load(), "every mirror leaves the old ring")
+	var queued []string
+	for len(f.r.redialEvents) > 0 {
+		queued = append(queued, (<-f.r.redialEvents).Object.GetName())
+	}
+	assert.ElementsMatch(t, []string{"m0", "m2"}, queued)
+}
+
+// Two mirrors of a flow see one rotation. The second one tears nothing
+// down: by then the flow's source is the one the first opened.
+func TestSource_ARotationIsActedOnOnce(t *testing.T) {
+	f, _ := newRotationFixture(t, 1)
+	old := f.sharedFor("flow-1", fabrics.ProviderTCP)
+	require.Len(t, f.r.closeSharedSource(old), 1)
+	f.reconcile(t, "m0")
+	fresh := f.sharedFor("flow-1", fabrics.ProviderTCP)
+	require.NotSame(t, old, fresh)
+
+	assert.Empty(t, f.r.closeSharedSource(old))
+	assert.Same(t, fresh, f.sharedFor("flow-1", fabrics.ProviderTCP))
+	assert.True(t, linkRunning(f.entry("m0").link))
+}
+
+// A source torn down while a mirror is being attached to it does not know
+// that mirror yet. Kept, it would tail the old ring for good.
+func TestSource_AMirrorAttachedToATornDownSourceIsAttachedAgain(t *testing.T) {
+	f := newFanoutFixture(t, fanoutMirror("m1", "flow-1", "node-b", "info-b", mxlv1alpha1.ProviderTCP))
+	f.opener.attachFn = func(s *sharedSource, _ string) error {
+		f.r.closeSharedSource(s)
+		return nil
+	}
+	key := types.NamespacedName{Namespace: "ns1", Name: "m1"}
+	res, err := f.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: key})
+	require.NoError(t, err)
+	assert.True(t, res.Requeue)
+	assert.Nil(t, f.entry("m1"))
+	assert.Equal(t, []string{"info-b"}, f.opener.removedTargets())
+
+	f.opener.attachFn = nil
+	f.reconcile(t, "m1")
+	assert.Same(t, f.sharedFor("flow-1", fabrics.ProviderTCP), f.entry("m1").shared)
+}
+
+// One target that cannot be added does not take the source from under a
+// mirror that is still being attached to it, which would start over.
+func TestSource_AFailedAttachLeavesTheOthersTheirSource(t *testing.T) {
+	f := newFanoutFixture(t,
+		fanoutMirror("bad", "flow-1", "node-b", "info-bad", mxlv1alpha1.ProviderTCP),
+		fanoutMirror("good", "flow-1", "node-c", "info-good", mxlv1alpha1.ProviderTCP))
+	f.opener.attachFn = func(_ *sharedSource, info string) error {
+		if info == "info-bad" {
+			return fmt.Errorf("%w: connect refused", errAddTargetFailed)
+		}
+		f.reconcile(t, "bad")
+		return nil
+	}
+	f.reconcile(t, "good")
+	require.NotNil(t, f.entry("good"))
+	assert.Same(t, f.sharedFor("flow-1", fabrics.ProviderTCP), f.entry("good").shared)
+}
+
+// The flow's source is dropped while a mirror that needs one of its own
+// is opening it. Installed, that one would keep a reader open that all
+// other mirrors of the flow wait for.
+func TestSource_NoSourceIsOpenedIntoADrain(t *testing.T) {
+	f := newFanoutFixture(t,
+		fanoutMirror("m1", "flow-1", "node-b", "info-1", mxlv1alpha1.ProviderTCP),
+		fanoutMirror("m2", "flow-1", "node-c", "info-2", mxlv1alpha1.ProviderVerbs))
+	f.reconcile(t, "m1")
+	f.opener.openFn = func(_ string, p fabrics.Provider) (*sharedSource, error) {
+		if p == fabrics.ProviderVerbs {
+			f.r.closeSharedSource(f.sharedFor("flow-1", fabrics.ProviderTCP))
+		}
+		return &sharedSource{}, nil
+	}
+	res, err := f.r.Reconcile(context.Background(), reconcile.Request{NamespacedName: types.NamespacedName{Namespace: "ns1", Name: "m2"}})
+	require.NoError(t, err)
+	assert.True(t, res.Requeue)
+	assert.Empty(t, f.r.readers, "the flow has drained")
+
+	f.opener.openFn = nil
+	for _, name := range []string{"m1", "m2"} {
+		f.reconcile(t, name)
+		assert.NotNil(t, f.entry(name))
+	}
+}
+
+// startWorkers stands in for the controller: n workers on its workqueue,
+// which gives a key to one of them at a time.
+func (f *fanoutFixture) startWorkers(t *testing.T, n int) workqueue.TypedRateLimitingInterface[types.NamespacedName] {
+	t.Helper()
+	f.r.redialEvents = make(chan event.GenericEvent, 64)
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[types.NamespacedName]())
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-f.r.redialEvents:
+				queue.Add(client.ObjectKeyFromObject(ev.Object))
+			}
+		}
+	})
+	for range n {
+		wg.Go(func() {
+			for {
+				key, quit := queue.Get()
+				if quit {
+					return
+				}
+				res, err := f.r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+				if err != nil && ctx.Err() == nil {
+					t.Errorf("reconcile %s: %v", key, err)
+				}
+				queue.Done(key)
+				if res.Requeue {
+					queue.Add(key)
+				}
+			}
+		})
+	}
+	t.Cleanup(func() {
+		cancel()
+		queue.ShutDown()
+		wg.Wait()
+	})
+	return queue
+}
+
+// Rotations while several workers reconcile the mirrors of one flow, each
+// mirror on one worker at a time as the workqueue has it. Every mirror
+// ends on the flow's current source, and none ever has two links.
+func TestSource_RotationsWithSeveralWorkers(t *testing.T) {
+	f, names := newRotationFixture(t, 6)
+	// The mirrors attached by the fixture run its first loopFn.
+	for _, name := range names {
+		f.r.closeEntry(types.NamespacedName{Namespace: "ns1", Name: name})
+	}
+	var mu sync.Mutex
+	live := map[string]int{}
+	f.opener.loopFn = func(ctx context.Context, info string, _ *sourceEntry) {
+		mu.Lock()
+		live[info]++
+		if live[info] > 1 {
+			t.Errorf("%s has %d links", info, live[info])
+		}
+		mu.Unlock()
+		<-ctx.Done()
+		time.Sleep(2 * time.Millisecond)
+		mu.Lock()
+		live[info]--
+		mu.Unlock()
+	}
+	queue := f.startWorkers(t, sourceConcurrentReconciles)
+	settled := func() bool {
+		var flow mxlv1alpha1.MxlFlow
+		if err := f.c.Get(context.Background(), types.NamespacedName{Name: "flow-1"}, &flow); err != nil {
+			return false
+		}
+		s := f.sharedFor("flow-1", fabrics.ProviderTCP)
+		if s == nil || !s.lastObservedOriginAt.Load().Equal(flow.Status.Locations[0].AppearedAt.Time) {
+			return false
+		}
+		for _, name := range names {
+			if e := f.entry(name); e == nil || e.shared != s || !linkRunning(e.link) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := range 100 {
+		f.rotate(t, "flow-1", time.Now().Add(time.Duration(i+1)*time.Hour).Truncate(time.Second))
+		// As the watch on the MxlFlow does.
+		for _, name := range names {
+			queue.Add(types.NamespacedName{Namespace: "ns1", Name: name})
+		}
+		if i%3 == 0 {
+			require.Eventually(t, settled, 5*time.Second, time.Millisecond, "rotation %d", i)
+		}
+	}
+	require.Eventually(t, settled, 5*time.Second, time.Millisecond)
+}
+
+// readerOpener opens real libmxl readers and no fabric side.
+type readerOpener struct{ inst *mxl.Instance }
+
+func (o readerOpener) open(k sourceKey) (*sharedSource, error) {
+	r, err := o.inst.NewReader(k.flowID)
+	if err != nil {
+		return nil, err
+	}
+	return &sharedSource{}, r.Close()
+}
+
+func (o readerOpener) attach(s *sharedSource, _ string, _ *sourceEntry) (*sourceLink, error) {
+	r, err := o.inst.NewReader(s.key.flowID)
+	if err != nil {
+		return nil, err
+	}
+	time.Sleep(5 * time.Millisecond)
+	return &sourceLink{reader: r}, nil
+}
+
+func (o readerOpener) detach(l *sourceLink) {
+	time.Sleep(time.Duration(rand.IntN(10)) * time.Millisecond)
+	_ = l.reader.Close()
+}
+
+// libmxl gives everyone who opens a flow the reader it has, until the last
+// of them closes it. One mirror opened again while another still holds the
+// replaced ring would be on that ring, and so would every one after it, for
+// good: the source then carries the new Origin. The mirrors on another
+// provider read through the same reader.
+func TestSource_EveryMirrorLeavesAReplacedRing(t *testing.T) {
+	dir := t.TempDir()
+	instance := func() *mxl.Instance {
+		inst, err := mxl.NewInstance(dir, "")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = inst.Close() })
+		return inst
+	}
+	producer, gateway := instance(), instance()
+	ring := func(head uint64) *mxl.Writer {
+		w, created, err := producer.NewWriter(sharedFlowAudioDef)
+		require.NoError(t, err)
+		require.True(t, created)
+		writeRun(t, w, head, 480, 1)
+		return w
+	}
+
+	var mirrors []*mxlv1alpha1.MxlFlowMirror
+	var names []string
+	for i := range 6 {
+		provider := mxlv1alpha1.ProviderTCP
+		if i%3 == 2 {
+			provider = mxlv1alpha1.ProviderVerbs
+		}
+		names = append(names, fmt.Sprintf("m%d", i))
+		mirrors = append(mirrors, fanoutMirror(names[i], sharedFlowAudioID, fmt.Sprintf("node-%d", i), fmt.Sprintf("info-%d", i), provider))
+	}
+	f := newFanoutFixture(t, mirrors...)
+	f.r.opener = readerOpener{gateway}
+	flow := &mxlv1alpha1.MxlFlow{ObjectMeta: metav1.ObjectMeta{Name: sharedFlowAudioID}, Spec: mxlv1alpha1.MxlFlowSpec{ID: sharedFlowAudioID}}
+	require.NoError(t, f.c.Create(context.Background(), flow))
+	w := ring(1000)
+	for _, name := range names {
+		f.reconcile(t, name)
+	}
+
+	queue := f.startWorkers(t, sourceConcurrentReconciles)
+	enqueue := func() {
+		for _, name := range names {
+			queue.Add(types.NamespacedName{Namespace: "ns1", Name: name})
+		}
+	}
+	onRing := func(head uint64) func() bool {
+		return func() bool {
+			f.r.mu.Lock()
+			defer f.r.mu.Unlock()
+			for _, name := range names {
+				e := f.r.sources[types.NamespacedName{Namespace: "ns1", Name: name}]
+				if e == nil {
+					return false
+				}
+				if rt, err := e.link.reader.Runtime(); err != nil || rt.HeadIndex != head {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	for i := range 20 {
+		require.NoError(t, w.Close())
+		head := uint64(i+2) * 100000
+		w = ring(head)
+		if i%4 == 3 {
+			// The stall watchdog's way, while watches wake the mirrors.
+			go f.r.rebuildWedgedReader(context.Background(), types.NamespacedName{Namespace: "ns1", Name: "m0"})
+		} else {
+			f.rotate(t, sharedFlowAudioID, time.Now().Add(time.Duration(i+1)*time.Hour))
+		}
+		enqueue()
+		require.Eventually(t, onRing(head), 5*time.Second, time.Millisecond, "ring %d", i)
+	}
+	require.NoError(t, w.Close())
+}
+
+// Producer restarts while the mirrors of one flow, on two providers, take
+// their time to open and one attach in five fails: no mirror is left
+// waiting for a flow that does not drain.
+func TestSource_RotationsWithFailingAttaches(t *testing.T) {
+	f, names := newRotationFixture(t, 6)
+	for i, name := range names {
+		if i%3 != 2 {
+			continue
+		}
+		var m mxlv1alpha1.MxlFlowMirror
+		require.NoError(t, f.c.Get(context.Background(), types.NamespacedName{Namespace: "ns1", Name: name}, &m))
+		m.Spec.Provider = mxlv1alpha1.ProviderVerbs
+		require.NoError(t, f.c.Update(context.Background(), &m))
+	}
+	pause := func() { time.Sleep(time.Duration(rand.IntN(3000)) * time.Microsecond) }
+	f.opener.openFn = func(string, fabrics.Provider) (*sharedSource, error) {
+		pause()
+		return &sharedSource{}, nil
+	}
+	// No backoff outlasts a call: nothing publishes the attempt count
+	// back to zero here, so it would double with every failure.
+	var calls atomic.Int64
+	f.r.nowFn = func() time.Time { return time.Now().Add(time.Duration(calls.Add(1)) * time.Minute) }
+	var calm atomic.Bool
+	f.opener.attachFn = func(*sharedSource, string) error {
+		pause()
+		if !calm.Load() && rand.IntN(5) == 0 {
+			return fmt.Errorf("%w: connect refused", errAddTargetFailed)
+		}
+		return nil
+	}
+	queue := f.startWorkers(t, sourceConcurrentReconciles)
+	enqueue := func() {
+		for _, name := range names {
+			queue.Add(types.NamespacedName{Namespace: "ns1", Name: name})
+		}
+	}
+	for i := range 40 {
+		calm.Store(false)
+		f.rotate(t, "flow-1", time.Now().Add(time.Duration(i+1)*time.Hour))
+		enqueue()
+		time.Sleep(5 * time.Millisecond)
+		calm.Store(true)
+		require.Eventually(t, func() bool {
+			// The workers do not act on RequeueAfter.
+			enqueue()
+			for _, name := range names {
+				if e := f.entry(name); e == nil || f.sharedFor("flow-1", e.provider()) != e.shared {
+					return false
+				}
+			}
+			return true
+		}, 10*time.Second, 5*time.Millisecond, "rotation %d", i)
+	}
 }
