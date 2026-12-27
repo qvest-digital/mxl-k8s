@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0-rc.75](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.74...v1.1.0-rc.75) (2026-12-27)
+
+
+### Bug Fixes
+
+* **agent:** claim Origin soon after a producer takes a mirror copy ([#548](https://github.com/qvest-digital/mxl-k8s/issues/548)) ([37c27ca](https://github.com/qvest-digital/mxl-k8s/commit/37c27cac726bb482bbb586516d46556053cbd591))
+* **gateway:** attach a flow's mirrors side by side ([#551](https://github.com/qvest-digital/mxl-k8s/issues/551)) ([a9af897](https://github.com/qvest-digital/mxl-k8s/commit/a9af897a59020c53b79a6db6ab6b99d431a02da0))
+
 ## [1.1.0-rc.74](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.73...v1.1.0-rc.74) (2026-12-27)
 
 
