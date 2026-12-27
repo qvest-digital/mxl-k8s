@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0-rc.74](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.73...v1.1.0-rc.74) (2026-12-27)
+
+
+### Bug Fixes
+
+* **gateway:** commit the new part of overlapping audio runs ([#544](https://github.com/qvest-digital/mxl-k8s/issues/544)) ([16bd83f](https://github.com/qvest-digital/mxl-k8s/commit/16bd83f586b5c1b4651941b6ea1bd55af316bec3))
+* **gateway:** keep the signal in merged audio beside zeros ([#547](https://github.com/qvest-digital/mxl-k8s/issues/547)) ([687dded](https://github.com/qvest-digital/mxl-k8s/commit/687dded945d31db77e433f5757b23bd47ec04682))
+* **gateway:** send audio written before a target connected ([#546](https://github.com/qvest-digital/mxl-k8s/issues/546)) ([3ed2fe1](https://github.com/qvest-digital/mxl-k8s/commit/3ed2fe157429f8ad3681bc29943dc39003c37858))
+
 ## [1.1.0-rc.73](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.72...v1.1.0-rc.73) (2026-12-26)
 
 
