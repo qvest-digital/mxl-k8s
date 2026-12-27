@@ -128,7 +128,7 @@ func TestRunSampleTransferLoop_SendsFullBatchesWhenDue(t *testing.T) {
 	<-done
 
 	posted, _ := link.snapshot()
-	assert.Equal(t, []sampleXfer{{head: 1480, count: 480}}, posted, "a partial batch is not sent")
+	assert.Equal(t, []sampleXfer{{head: 1480, count: 480}}, posted, "a batch the producer is still filling is not sent")
 	assert.Equal(t, uint64(480*8), tr.bytes)
 	mu.Lock()
 	defer mu.Unlock()
@@ -150,6 +150,82 @@ func TestRunSampleTransferLoop_SendsOneBatchAtATime(t *testing.T) {
 	posted, progress := link.snapshot()
 	assert.Equal(t, []sampleXfer{{480, 480}, {960, 480}, {1440, 480}}, posted)
 	assert.Equal(t, 1+3*3, progress, "one call to connect, then two not-ready answers and one completion per batch")
+	assert.Zero(t, tr.skippedSnapshot())
+}
+
+// A producer that stops inside a batch leaves less than a batch, and no
+// later commit completes it. Kept back, it is missing at the end of the
+// copy until the next producer writes past it, and silence from then on.
+func TestRunSampleTransferLoop_SendsTheRestOnceTheProducerStops(t *testing.T) {
+	// 10 ms at 44.1, 48 and 96 kHz.
+	for _, batch := range []uint64{441, 480, 960} {
+		t.Run(fmt.Sprint(batch), func(t *testing.T) {
+			const interval = 10 * time.Millisecond
+			var head atomic.Uint64
+			probe := func() (uint64, error) { return head.Load(), nil }
+			end := 2*batch + 40
+			var restAt atomic.Pointer[time.Time]
+			link := &fakeSampleLink{t: t, hold: func(e uint64) {
+				if now := time.Now(); e == end {
+					restAt.CompareAndSwap(nil, &now)
+				}
+			}}
+			tr := &recordingTracker{}
+			_, stop := runSampleLoop(probe, link.transferSamples, link.makeProgress, batch, testReadableWindow, interval, tr)
+			defer stop()
+			require.Eventually(t, func() bool { return len(tr.headSnapshot()) > 1 }, time.Second, time.Millisecond)
+			stopped := time.Now()
+			head.Store(end)
+			require.Eventually(t, func() bool { got, _ := tr.snapshot(); return len(got) == 3 }, time.Second, time.Millisecond,
+				"the samples after the last whole batch are not sent")
+			probes := len(tr.headSnapshot())
+			require.Eventually(t, func() bool { return len(tr.headSnapshot()) > probes+5 }, time.Second, time.Millisecond)
+
+			posted, _ := link.snapshot()
+			assert.Equal(t, []sampleXfer{{batch, int(batch)}, {2 * batch, int(batch)}, {end, 40}}, posted, "sent once, up to the head")
+			assert.GreaterOrEqual(t, restAt.Load().Sub(stopped), 2*interval, "a producer still writing gets whole batches")
+		})
+	}
+}
+
+// A producer that pauses inside a batch and goes on in the same ring,
+// its head stepping back in between, leaves a copy without a gap: what
+// follows starts where the short run ended.
+func TestRunSampleTransferLoop_GoesOnAfterAPauseWithoutAGap(t *testing.T) {
+	var head atomic.Uint64
+	probe := func() (uint64, error) { return head.Load(), nil }
+	link := &fakeSampleLink{t: t}
+	tr := &recordingTracker{}
+	_, stop := runSampleLoop(probe, link.transferSamples, link.makeProgress, 480, testReadableWindow, 2*time.Millisecond, tr)
+	defer stop()
+	sentUpTo := func(end uint64) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			got, _ := tr.snapshot()
+			return len(got) > 0 && got[len(got)-1] == end
+		}, time.Second, time.Millisecond, "nothing sent up to %d", end)
+	}
+	probed := func(n int) {
+		t.Helper()
+		from := len(tr.headSnapshot())
+		require.Eventually(t, func() bool { return len(tr.headSnapshot()) > from+n }, time.Second, time.Millisecond)
+	}
+	probed(1)
+	head.Store(1000)
+	sentUpTo(1000)
+	head.Store(900)
+	probed(10)
+	head.Store(4100)
+	sentUpTo(4100)
+	stop()
+
+	posted, _ := link.snapshot()
+	var end uint64
+	for _, x := range posted {
+		assert.Equal(t, end, x.head-uint64(x.count), "a run starts where the one before it ended")
+		end = x.head
+	}
+	assert.EqualValues(t, 4100, end)
 	assert.Zero(t, tr.skippedSnapshot())
 }
 
