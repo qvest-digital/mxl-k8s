@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.76](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.75...v1.1.0-rc.76) (2026-12-27)
+
+
+### Bug Fixes
+
+* **gateway:** send the last samples of a stopped audio producer ([#552](https://github.com/qvest-digital/mxl-k8s/issues/552)) ([5c24e6e](https://github.com/qvest-digital/mxl-k8s/commit/5c24e6e59d0fdd70e9d61d6e01044e089c230028))
+
 ## [1.1.0-rc.75](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.74...v1.1.0-rc.75) (2026-12-27)
 
 
