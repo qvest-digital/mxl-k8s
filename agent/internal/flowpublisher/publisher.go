@@ -202,9 +202,8 @@ var readFlowDef = os.ReadFile
 // before any MxlFlowMirror claims this node as target, otherwise to
 // Ready (the gateway target reconciler created the local copy as a
 // mirror). Without this distinction every mirror target side would
-// also publish Origin, and resolveSourceNode picking the first
-// Origin would direct downstream lookups at a mirror instead of the
-// real producer.
+// also publish Origin, and downstream lookups could be directed at a
+// mirror instead of the real producer.
 func (p *Publisher) PublishAppeared(ctx context.Context, dirName string) error {
 	l := log.FromContext(ctx).WithName("flowpublisher")
 	flowID, ok := FlowIDFromDirName(dirName)
@@ -603,6 +602,11 @@ func (p *Publisher) dropLocation(ctx context.Context, flowID string) (dropped bo
 // onDisk reports whether flowID's directory is in the domain as a flow,
 // by the rule localFlowIDs lists them by: a placeholder is not one.
 func (p *Publisher) onDisk(flowID string) bool {
+	// On mxlfs a lookup of a flow directory that is gone waits for it to
+	// come back, which would hold up the rest of a rescan.
+	if listed, _ := mxlfs.Listed(p.DomainPath, flowID+FlowDirSuffix); !listed {
+		return false
+	}
 	fi, err := os.Stat(filepath.Join(p.DomainPath, flowID+FlowDirSuffix))
 	return err == nil && fi.IsDir() && !mxlv1alpha1.IsPlaceholder(p.DomainPath, flowID)
 }
@@ -879,6 +883,10 @@ func (p *Publisher) retireUnheldLocations(ctx context.Context, onDisk, held map[
 			if loc.Phase == mxlv1alpha1.MxlFlowLocationStale {
 				break
 			}
+			// held may be seconds old by now, and a writer may have come.
+			if attached, _ := p.writerAttached(flow.Spec.ID); attached {
+				break
+			}
 			if err := p.markStale(ctx, flow.Spec.ID); err != nil {
 				l.Error(err, "demote unheld local location failed", "flowID", flow.Spec.ID)
 			}
@@ -958,6 +966,82 @@ func (p *Publisher) promoteStaleLocalOrigins(ctx context.Context, onDisk map[str
 		}
 	}
 	return nil
+}
+
+// TakeoverInterval is how often RunTakeoverWatch looks for a producer
+// that opened a copy already here.
+const TakeoverInterval = time.Second
+
+// RunTakeoverWatch makes this node the Origin of a flow whose mirrored
+// copy a local producer took over. Nothing in the domain changes when it
+// does, so without this only the rescan finds it, and until then the
+// flow can have no Origin while its mirrors stay on the producer's old
+// node. Stops when ctx is done. Without a Producer to ask, as off mxlfs,
+// it returns at once.
+func (p *Publisher) RunTakeoverWatch(ctx context.Context, interval time.Duration) {
+	if p.Producer == nil {
+		return
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	settled := map[string]bool{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			settled = p.promoteTakeovers(ctx, settled)
+		}
+	}
+}
+
+// promoteTakeovers is one pass of RunTakeoverWatch. settled holds the
+// flows a producer wrote on the pass before, true once their location
+// here read Origin, and the result is the same for this pass.
+//
+// A location is looked at from the second pass that finds the producer,
+// and again each pass until it reads Origin, so a failed read or publish
+// is retried. A flow with no location here is left to the event
+// publishing it: publishing it twice restamps AppearedAt, which the
+// source gateway reads as a rotation.
+func (p *Publisher) promoteTakeovers(ctx context.Context, settled map[string]bool) map[string]bool {
+	l := log.FromContext(ctx).WithName("flowpublisher.takeover")
+	ids, err := p.localFlowIDs()
+	if err != nil {
+		l.Error(err, "list local flow dirs")
+		return settled
+	}
+	locks := p.readLocks(ctx)
+	next := map[string]bool{}
+	for id := range ids {
+		if !p.producerWrites(ctx, locks, id) {
+			continue
+		}
+		done, seen := settled[id]
+		next[id] = done
+		if done || !seen {
+			continue
+		}
+		var flow mxlv1alpha1.MxlFlow
+		if err := p.Client.Get(ctx, types.NamespacedName{Name: p.key(id)}, &flow); err != nil {
+			if !apierrors.IsNotFound(err) {
+				l.Error(err, "get MxlFlow", "flowID", id)
+			}
+			continue
+		}
+		for _, loc := range flow.Status.Locations {
+			if loc.NodeName != p.NodeName {
+				continue
+			}
+			if loc.Phase == mxlv1alpha1.MxlFlowLocationOrigin {
+				next[id] = true
+			} else if err := p.PublishAppeared(ctx, id+FlowDirSuffix); err != nil {
+				l.Error(err, "publish taken over copy", "flowID", id)
+			}
+			break
+		}
+	}
+	return next
 }
 
 // RunRenewLoop renews the Lease for every Origin flow currently on
