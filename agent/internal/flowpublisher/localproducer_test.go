@@ -2,17 +2,20 @@ package flowpublisher
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/qvest-digital/mxl-k8s/agent/internal/flowlock"
 	mxlv1alpha1 "github.com/qvest-digital/mxl-k8s/api/v1alpha1"
@@ -133,8 +136,8 @@ func TestPublishAppeared_UnresolvedWriter_ClaimsOrigin(t *testing.T) {
 }
 
 // A placeholder a mirror had already filled has no marker left to
-// remove, so the takeover publishes nothing: the rescan is what has to
-// find it.
+// remove, so the takeover publishes nothing: the promote pass is what
+// has to find it.
 func TestRescan_ProducerTookOverAMirrorCopy_PromotesToOrigin(t *testing.T) {
 	domain := t.TempDir()
 	writeFlowDir(t, domain, validFlowID)
@@ -148,6 +151,132 @@ func TestRescan_ProducerTookOverAMirrorCopy_PromotesToOrigin(t *testing.T) {
 	require.NoError(t, p.promoteStaleLocalOrigins(context.Background(), map[string]struct{}{validFlowID: {}}))
 
 	assert.Equal(t, mxlv1alpha1.MxlFlowLocationOrigin, phaseOnNode(t, c, "n1"))
+}
+
+// Until the takeover is published the flow can have no Origin at all:
+// the old node drops its copy at once, and every mirror stays pointed at
+// it. Waiting for the rescan left that so for up to 30 seconds.
+func TestTakeoverWatch_ProducerTookOverAMirrorCopy_PromotesToOrigin(t *testing.T) {
+	domain := t.TempDir()
+	writeFlowDir(t, domain, validFlowID)
+	holdWriter(t, domain)
+	c := readyFlowOnN1(t)
+	lease := &fakeLease{}
+	p := &Publisher{
+		Client: c, WriterAttached: writerAttached, Producer: thisProcess,
+		DomainPath: domain, NodeName: "n1", Lease: lease,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); p.RunTakeoverWatch(ctx, time.Millisecond) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	require.Eventually(t, func() bool {
+		return phaseOnNode(t, c, "n1") == mxlv1alpha1.MxlFlowLocationOrigin
+	}, 5*time.Second, 5*time.Millisecond)
+	cancel()
+	<-done
+	assert.Equal(t, []string{validFlowID}, lease.renewed, "a takeover is published once")
+}
+
+// A producer is looked at from the second pass that finds it until its
+// node reads Origin, and again only after it has gone and another came.
+func TestTakeoverWatch_LooksAtAProducerUntilItsNodeIsOrigin(t *testing.T) {
+	ctx := context.Background()
+	domain := t.TempDir()
+	writeFlowDir(t, domain, validFlowID)
+	holdWriter(t, domain)
+	producing := false
+	p := &Publisher{
+		Client: readyFlowOnN1(t), WriterAttached: writerAttached,
+		Producer:   func(context.Context, int32) bool { return producing },
+		DomainPath: domain, NodeName: "n1",
+	}
+
+	checked := p.promoteTakeovers(ctx, map[string]bool{})
+	assert.Empty(t, checked, "the gateway filling the copy is no producer")
+
+	producing = true
+	checked = p.promoteTakeovers(ctx, checked)
+	assert.Equal(t, map[string]bool{validFlowID: false}, checked)
+	assert.Equal(t, mxlv1alpha1.MxlFlowLocationReady, phaseOnNode(t, p.Client, "n1"))
+	checked = p.promoteTakeovers(ctx, checked)
+	assert.Equal(t, mxlv1alpha1.MxlFlowLocationOrigin, phaseOnNode(t, p.Client, "n1"))
+	checked = p.promoteTakeovers(ctx, checked)
+	assert.Equal(t, map[string]bool{validFlowID: true}, checked)
+
+	p.Client = nil // any API call from here on panics
+	checked = p.promoteTakeovers(ctx, checked)
+	assert.Equal(t, map[string]bool{validFlowID: true}, checked)
+
+	producing = false
+	assert.Empty(t, p.promoteTakeovers(ctx, checked))
+}
+
+// One API error must not leave the takeover to the 30 second rescan.
+func TestTakeoverWatch_RetriesAfterAnAPIError(t *testing.T) {
+	ctx := context.Background()
+	domain := t.TempDir()
+	writeFlowDir(t, domain, validFlowID)
+	holdWriter(t, domain)
+	fail := true
+	c := interceptor.NewClient(readyFlowOnN1(t).(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, w client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if fail {
+				return errors.New("API server unreachable")
+			}
+			return w.Get(ctx, key, obj, opts...)
+		},
+	})
+	p := &Publisher{
+		Client: c, WriterAttached: writerAttached, Producer: thisProcess,
+		DomainPath: domain, NodeName: "n1",
+	}
+
+	checked := p.promoteTakeovers(ctx, p.promoteTakeovers(ctx, map[string]bool{}))
+	assert.Equal(t, map[string]bool{validFlowID: false}, checked)
+
+	fail = false
+	p.promoteTakeovers(ctx, checked)
+	assert.Equal(t, mxlv1alpha1.MxlFlowLocationOrigin, phaseOnNode(t, c, "n1"))
+}
+
+// A flow with no location here is a new one its event is publishing.
+func TestTakeoverWatch_LeavesANewFlowToItsEvent(t *testing.T) {
+	ctx := context.Background()
+	domain := t.TempDir()
+	writeFlowDir(t, domain, validFlowID)
+	holdWriter(t, domain)
+	c := fake.NewClientBuilder().
+		WithScheme(newScheme(t)).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlow{}).
+		WithObjects(existingFlow()).
+		Build()
+	p := &Publisher{
+		Client: c, WriterAttached: writerAttached, Producer: thisProcess,
+		DomainPath: domain, NodeName: "n1",
+	}
+
+	p.promoteTakeovers(ctx, p.promoteTakeovers(ctx, map[string]bool{}))
+
+	assert.Empty(t, phaseOnNode(t, c, "n1"))
+}
+
+// A rescan lists the writers before it goes through the flows. A
+// producer that came in between must not be demoted by that old list.
+func TestRescan_WriterCameAfterTheListing_IsNotDemoted(t *testing.T) {
+	domain := t.TempDir()
+	writeFlowDir(t, domain, validFlowID)
+	c := readyFlowOnN1(t)
+	p := &Publisher{
+		Client: c, WriterAttached: writerAttached,
+		DomainPath: domain, NodeName: "n1",
+	}
+
+	require.NoError(t, p.retireUnheldLocations(context.Background(),
+		map[string]struct{}{validFlowID: {}}, map[string]struct{}{}))
+
+	assert.Equal(t, mxlv1alpha1.MxlFlowLocationReady, phaseOnNode(t, c, "n1"))
 }
 
 // Without a producer, or without the probe as off mxlfs, a mirror copy

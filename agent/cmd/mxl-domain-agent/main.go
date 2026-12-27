@@ -955,9 +955,10 @@ func flowsInUse(ctx context.Context, c client.Client, node string, own func(*cor
 // runMxlfs starts what a domain on mxlfs needs beyond fanotify on the
 // domain directory: a mirror for every placeholder a pod opens, one for
 // every flow a path walk waits for, and a publish for every placeholder
-// that stops being one. Each watch is set up before it returns, so a
-// domain whose watches cannot all be set up fails with nothing left
-// running. It returns what waits for all of it to end once ctx has.
+// that stops being one and every mirrored copy a producer takes over.
+// Each watch is set up before it returns, so a domain whose watches
+// cannot all be set up fails with nothing left running. It returns what
+// waits for all of it to end once ctx has.
 func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 	d *intent.Dispatcher, claim func(context.Context, string) bool,
 	ours func(ctx context.Context, pid int32) bool) (func(), error) {
@@ -990,7 +991,7 @@ func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 
 	events := make(chan fanotify.Event, 32)
 	var wg sync.WaitGroup
-	wg.Add(4)
+	wg.Add(5)
 	go func() {
 		defer wg.Done()
 		if err := opens.Run(ctx); err != nil && ctx.Err() == nil {
@@ -1011,6 +1012,7 @@ func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 		}
 	}()
 	go func() { defer wg.Done(); runMarkers(ctx, events, fp, l) }()
+	go func() { defer wg.Done(); fp.RunTakeoverWatch(ctx, flowpublisher.TakeoverInterval) }()
 	l.Info("watching mxlfs placeholders")
 	return wg.Wait, nil
 }
