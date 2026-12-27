@@ -398,6 +398,11 @@ func backlogWindow(readable uint64) uint64 { return readable - readable/16 }
 // as runContinuous in tools/mxl-fabrics-demo/demo.cpp transfers batches
 // of maxSyncBatchSizeHint and sleeps until the next index. interval is
 // the time one batch spans, past which a transfer counts as late.
+// Once the head has stood for two of them, the producer stopped inside a
+// batch, and what it wrote of it is sent as a shorter one: kept back, it
+// would be missing at the end of the copy, and read as silence once the
+// next producer writes past it. After a mere pause the next batch starts
+// where the short one ended.
 // Samples are abandoned only once they have left the readable window,
 // maxReadable. A skipped range is not a gap the target can see: the
 // next transfer commits at its own index, so the target's head moves
@@ -442,6 +447,7 @@ func runSampleTransferLoop(
 		return
 	}
 	lastSent, moved := head0, false
+	seen, seenAt := head0, time.Now()
 	tracker.recordHead(head0, time.Now())
 
 	rec := tracker.source()
@@ -458,7 +464,12 @@ func runSampleTransferLoop(
 			moved = true
 			lastSent = min(head0, max(producerFrom, head-min(head, backlogWindow(agedOut))))
 		}
-		if head < lastSent+xferBatch {
+		if head != seen {
+			seen, seenAt = head, time.Now()
+		}
+		// The head can step back behind what was sent.
+		stopped := moved && head > lastSent && time.Since(seenAt) >= 2*interval
+		if head < lastSent+xferBatch && !stopped {
 			// Capped at one batch: untilIndex reads this node's clock,
 			// not the producer's.
 			wait(ctx, min(max(untilIndex(lastSent+xferBatch), poll), interval))
@@ -473,8 +484,9 @@ func runSampleTransferLoop(
 			lastSent = head - agedOut
 		}
 
-		end := lastSent + xferBatch
-		bytes, err := transferSamples(end, int(xferBatch))
+		count := min(xferBatch, head-lastSent)
+		end := lastSent + count
+		bytes, err := transferSamples(end, int(count))
 		switch {
 		case err == nil:
 		case retryablePost(err):
@@ -483,7 +495,7 @@ func runSampleTransferLoop(
 			continue
 		default:
 			l.Error(err, "TransferSamples", "class", classifyFabricError(err).String(),
-				"headIndex", end, "count", xferBatch)
+				"headIndex", end, "count", count)
 			tracker.recordPostFailed(err)
 			tracker.recordDropped(false)
 			return
@@ -492,7 +504,7 @@ func runSampleTransferLoop(
 		late, err := awaitTransfer(ctx, makeProgress, pollProgress, posted, interval)
 		// Recorded once the transfer is no longer outstanding; the
 		// batch's arrival latency includes the transfer.
-		rec.Read(nil, end, xferBatch)
+		rec.Read(nil, end, count)
 		if err != nil {
 			if ctx.Err() == nil {
 				l.Info("lost the mirror target", "headIndex", end, "error", err.Error())
