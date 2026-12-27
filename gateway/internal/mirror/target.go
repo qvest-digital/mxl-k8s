@@ -1531,13 +1531,18 @@ func (r *TargetReconciler) startProgressLoop(
 		readFn := func() (uint64, int, error) { return target.ReadSamples(targetReadTimeout) }
 		id := writer.Config().Common.ID
 		flowID := fmt.Sprintf("%x-%x-%x-%x-%x", id[0:4], id[4:6], id[6:8], id[8:10], id[10:16])
+		if r.SamplesCommitted != nil && entry.handles != nil {
+			domain := entry.handles.DomainPath()
+			flow.mu.Lock()
+			flow.onSamples = func(head uint64, count int) {
+				r.SamplesCommitted(domain, flowID, head-uint64(count), head)
+			}
+			flow.mu.Unlock()
+		}
 		commitFn := func(head uint64, count int) error {
 			n, err := flow.commitSamples(writer, head, count, entry)
 			entry.bytes.Add(n)
 			recordSampleCommit(rec, head, count, err)
-			if err == nil && r.SamplesCommitted != nil && entry.handles != nil {
-				r.SamplesCommitted(entry.handles.DomainPath(), flowID, head-uint64(count), head)
-			}
 			return err
 		}
 		go runTargetSampleProgressLoop(loopCtx, done, readFn, commitFn, onFatal, entry)

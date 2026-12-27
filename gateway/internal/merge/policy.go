@@ -265,7 +265,7 @@ type coverage struct {
 // counts as not holding them while another member that committed them
 // holds samples that are not. A run of at least Run samples counts so
 // also while a member within Skew of the head may yet commit samples
-// that are not, and is waited for up to Tolerance; a shorter one is
+// that are not, and is waited for as long as Skew allows; a shorter one is
 // served as it is once no committed member holds more. Where every
 // member holds zeros, as in digital silence, they are served as before.
 type Audio struct {
@@ -305,25 +305,13 @@ type Audio struct {
 	started      bool
 	waitingPage  uint64
 	waitingSince time.Time
-	// zeroWait is where the stretch of zeros at the head stands in its
-	// one wait for another member, zeroSince when that wait began.
-	zeroWait  zeroWait
-	zeroSince time.Time
-	bad       []bool   // scratch for zeros
-	brief     []bool   // scratch for zeros
-	upto      []uint64 // scratch for Step
-	seen      []seen   // per member, what under read
-	holds     []uint64 // scratch for zeros
+	bad          []bool   // scratch for zeros
+	brief        []bool   // scratch for zeros
+	hides        []bool   // scratch for zeros
+	upto         []uint64 // scratch for Step
+	seen         []seen   // per member, what under read
+	holds        []uint64 // scratch for zeros
 }
-
-// zeroWait is a stretch of zeros' wait for another member to commit it.
-type zeroWait uint8
-
-const (
-	zeroNone    zeroWait = iota // no stretch of zeros at the head
-	zeroWaiting                 // waiting
-	zeroDone                    // waited, or nothing to wait for: served
-)
 
 // NewAudio returns a policy for members rings of pages pages each.
 func NewAudio(members int, pages uint64, silence int) *Audio {
@@ -353,10 +341,12 @@ func (a *Audio) Committed(member int, start, end uint64) {
 		if !c.valid || c.n != n {
 			*c = coverage{n: n, to: n * PageSamples, valid: true}
 		}
-		if lo != c.to {
+		// A range may start before the last one's end: two mirrors of a
+		// member's flow into this node each report their own runs.
+		if lo > c.to {
 			c.broken = true
 		} else if !c.broken {
-			c.to = hi
+			c.to = max(c.to, hi)
 		}
 	}
 	if end > a.evHead[member] {
@@ -407,8 +397,8 @@ func (a *Audio) Step(now time.Time) (selects []PageSelect, head uint64, wait tim
 				upto[m] = c.to
 			}
 		}
-		if wait := a.zeros(n, a.Current[p], upto, now); wait > 0 {
-			return selects, a.Head, wait
+		if a.zeros(n, a.Current[p], upto, lead, now) {
+			break
 		}
 		for m := range a.cov {
 			if upto[m] <= a.Head {
@@ -436,7 +426,7 @@ func (a *Audio) Step(now time.Time) (selects []PageSelect, head uint64, wait tim
 			}
 		}
 		if pick < 0 {
-			if lead < a.Head+a.Skew || a.held(a.Head) {
+			if lead < a.Head+a.Skew || a.held(a.Head) || a.coming(lead) {
 				break
 			}
 			pick = a.Silence
@@ -461,19 +451,15 @@ func (a *Audio) Step(now time.Time) (selects []PageSelect, head uint64, wait tim
 // the head is; shorter zeros are not.
 //
 // While no member holds more than zeros, one holding a run at the head,
-// and one within Skew of the head has not committed it, it returns how
-// long to wait for that one: once per stretch of zeros, however many
-// pages and passes it spans, and for at most Tolerance, so a member that
-// does not come, or members that hold the same silence a little apart,
-// delay the output once. A late primary is waited for on the same clock
-// rather than for another Tolerance after it. Past the wait the zeros
-// are served as any samples are, also where only the published-part rule
-// held them back: that rule delays a page by at most Tolerance. Zeros
-// shorter than a run are not waited for: once no committed member holds
-// more, they are served as they are, as far as they reach.
-func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Duration {
+// and one that is coming has not committed it, the head stays. A member
+// that does not come delays the output until it is further behind than
+// that, and members that hold the same silence apart delay it to the last
+// of them. Zeros shorter than a run are not waited for: once no committed
+// member holds more, they are served as they are, as far as they reach.
+// It reports whether the head has to stay.
+func (a *Audio) zeros(n uint64, cur int, upto []uint64, lead uint64, now time.Time) (hold bool) {
 	if a.Zeros == nil {
-		return 0
+		return false
 	}
 	start := n * PageSamples
 	prefix := false
@@ -481,9 +467,9 @@ func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Dura
 		c := a.cov[cur][n%a.Pages]
 		prefix = c.valid && c.n == n && !c.broken && c.to >= a.Head
 	}
-	content, run, brief, coming := false, false, false, false
+	content, run, brief := false, false, false
 	if len(a.bad) != len(a.cov) {
-		a.bad, a.brief = make([]bool, len(a.cov)), make([]bool, len(a.cov))
+		a.bad, a.brief, a.hides = make([]bool, len(a.cov)), make([]bool, len(a.cov)), make([]bool, len(a.cov))
 	}
 	if len(a.holds) != len(upto) {
 		a.holds = make([]uint64, len(upto))
@@ -491,12 +477,13 @@ func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Dura
 	held := a.holds
 	copy(held, upto)
 	for m := range a.cov {
-		a.bad[m], a.brief[m] = false, false
+		a.bad[m], a.brief[m], a.hides[m] = false, false, false
 		switch {
 		case upto[m] > a.Head:
 			var short, long bool
 			if prefix && m != cur {
 				short, long = a.under(m, cur, n)
+				a.hides[m] = short || long
 			}
 			switch {
 			case long || a.zerosIn(m, n, a.Head, a.Head+1, a.run()) == a.Head:
@@ -506,12 +493,7 @@ func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Dura
 			default:
 				content = true
 			}
-		case a.evHead[m] <= a.Head && a.evHead[m]+a.Skew > a.Head:
-			coming = true
 		}
-	}
-	if content || brief || !run {
-		a.zeroWait = zeroNone
 	}
 	switch {
 	case content:
@@ -529,7 +511,7 @@ func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Dura
 				upto[m] = a.differs(m, n, a.Head, a.zerosIn(m, n, a.Head, held[m], a.run()), held)
 			}
 		}
-		return 0
+		return false
 	case brief:
 		// No committed member holds more than zeros shorter than a run,
 		// at the head or under the published part: served as they are,
@@ -547,33 +529,52 @@ func (a *Audio) zeros(n uint64, cur int, upto []uint64, now time.Time) time.Dura
 				upto[m] = a.differs(m, n, a.Head, a.zerosIn(m, n, a.Head, held[m], a.run()), held)
 			}
 		}
-		return 0
+		return false
 	case !run:
-		return 0
+		return false
 	}
 	// Every member holding the head holds a run there, or zeros the
-	// published-part rule holds back: served only as far as they reach.
+	// published-part rule holds back. A member still coming may bring the
+	// signal, and a page shows one member, so zeros served before it would
+	// also replace what was published of the page from that one.
+	if a.coming(lead) {
+		if a.waitingPage != n {
+			// A late primary is not waited for again after this.
+			a.waitingPage, a.waitingSince = n, now
+		}
+		return true
+	}
+	// Served only as far as the shortest of them reach, as the member they
+	// end at may bring the signal next. While cur holds the head as well,
+	// the page stays with it.
+	reach := ^uint64(0)
 	for m, b := range a.bad {
 		if b {
 			upto[m] = a.reach(m, upto[m])
+			reach = min(reach, upto[m])
+			if a.hides[m] && held[cur] > a.Head {
+				upto[m] = 0
+			}
 		}
 	}
-	if a.zeroWait == zeroNone {
-		a.zeroWait = zeroDone
-		if coming {
-			a.zeroWait, a.zeroSince = zeroWaiting, now
+	for m := range upto {
+		upto[m] = min(upto[m], reach)
+	}
+	return false
+}
+
+// coming reports whether a member that has not committed the head yet may
+// still do so in time: its samples end no further behind lead than Skew
+// and the range it commits at once, as the samples of the next one are
+// not seen before all of it is there. The range counts up to Skew, so one
+// long commit does not hold the output.
+func (a *Audio) coming(lead uint64) bool {
+	for m, h := range a.evHead {
+		if h <= a.Head && h+a.Skew+min(a.batch[m], a.Skew) >= lead {
+			return true
 		}
 	}
-	if a.zeroWait == zeroWaiting {
-		if a.waitingPage != n || a.zeroSince.Before(a.waitingSince) {
-			a.waitingPage, a.waitingSince = n, a.zeroSince
-		}
-		if d := now.Sub(a.zeroSince); coming && d < a.Tolerance {
-			return a.Tolerance - d
-		}
-		a.zeroWait = zeroDone
-	}
-	return 0
+	return false
 }
 
 // differs returns the first sample in [from, to) where member m holds

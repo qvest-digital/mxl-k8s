@@ -33,6 +33,9 @@ type sharedFlow struct {
 	// value libmxl rejects a run against; haveHead is false until one is.
 	lastHead uint64
 	haveHead bool
+	// onSamples is told of every committed run, in the order of the
+	// commits: a run reported before the one it follows reads as a gap.
+	onSamples func(head uint64, count int)
 	// open is the grain the writer holds open; see commitArrivedGrain.
 	open partialGrain
 }
@@ -94,6 +97,9 @@ func (f *sharedFlow) commitSamples(writer *mxl.Writer, head uint64, count int, t
 		f.lastCommitAt = now
 		f.lastHead = head
 		f.haveHead = true
+		if f.onSamples != nil {
+			f.onSamples(head, count)
+		}
 		f.mu.Unlock()
 		return n, nil
 	}
