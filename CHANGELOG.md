@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.78](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.77...v1.1.0-rc.78) (2026-12-28)
+
+
+### Bug Fixes
+
+* **agent:** keep the mirror of a reader that opens it late ([#557](https://github.com/qvest-digital/mxl-k8s/issues/557)) ([0f5eda3](https://github.com/qvest-digital/mxl-k8s/commit/0f5eda33ec300e4ab442dcc02bda00227969a873))
+
 ## [1.1.0-rc.77](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.76...v1.1.0-rc.77) (2026-12-28)
 
 
