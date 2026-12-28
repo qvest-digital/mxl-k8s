@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -96,13 +97,20 @@ const readerAgedOutMarker = "out of range (too late)"
 const maxReaderRebuilds = 5
 
 // writerAbsentRetry is how long a mirror waits before asking again
-// whether its flow has a writer. It only paces the reopen of a mirror
-// whose producer is gone, so it is set for a cheap steady state rather
-// than a prompt one: the probe is an open plus a non-blocking flock,
-// and a producer that comes back on a fresh flow directory rotates the
-// Origin and wakes the reconciler through its watch well before this
-// fires.
-const writerAbsentRetry = 30 * time.Second
+// whether its flow has a writer. A producer that comes back on the flow
+// directory it left rotates no Origin and wakes nothing but the next
+// Lease renewal, so this is how late its mirrors can start.
+//
+// Only a check that reads the lock table may run as often as
+// writerAbsentRetryLocks: libmxl's own takes the writers' lock, see
+// flowActive.
+//
+// shortcut: every waiting mirror reads the whole lock table itself, share
+// one read between them once a node has many whose producer is gone.
+const (
+	writerAbsentRetry      = 30 * time.Second
+	writerAbsentRetryLocks = time.Second
+)
 
 // ReasonReaderRebuildCapReached marks a mirror whose source-side
 // reader stayed wedged across maxReaderRebuilds consecutive reopens.
@@ -178,11 +186,9 @@ type SourceReconciler struct {
 	nowFn func() time.Time
 
 	// writerLiveFn answers whether a flow still has a live writer.
-	// SetupWithManager binds it to libmxl's own mxlIsFlowActive, which
-	// is an authoritative answer rather than an inference from a
-	// stalled head. Nil disables the check, which leaves the previous
-	// reopen-and-hope behaviour and is what tests wire when the
-	// question is not what they are exercising.
+	// SetupWithManager binds it to flowActive. Nil disables the check,
+	// which leaves the previous reopen-and-hope behaviour and is what
+	// tests wire when the question is not what they are exercising.
 	writerLiveFn func(ref mxlv1alpha1.FlowRef) (bool, error)
 
 	// published is the SourceProgress condition last written per mirror.
@@ -768,7 +774,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			l.Info("flow has no live writer; not opening a source reader",
 				"flowID", mirror.Spec.FlowID)
 		}
-		return ctrl.Result{RequeueAfter: writerAbsentRetry}, nil
+		return ctrl.Result{RequeueAfter: r.writerRetry()}, nil
 	}
 
 	// Reuses the source the fast path looked up when it is still
@@ -1186,11 +1192,29 @@ func originRotated(baseline, observed *time.Time, openedAt time.Time) bool {
 	return !observed.Before(openedAt.Truncate(time.Second))
 }
 
-// flowActive is libmxl's own answer to whether a flow has a live
-// writer, not an inference from a stalled head. A flow the domain does
-// not list has none and is not looked up: libmxl looks the flow up by
-// name, and on mxlfs a lookup of a flow directory that is not there
-// waits for it to appear.
+// readsLockTable reports whether the kernel's lock table shows this
+// process the locks of producers in other pods. It leaves out holders in
+// a PID namespace the reader cannot see, and the gateway runs in the
+// host's only with mxlfs.
+func (r *SourceReconciler) readsLockTable() bool { return r.Domains != nil && r.Domains.Mxlfs }
+
+// writerRetry is the wait before asking again for an absent writer.
+func (r *SourceReconciler) writerRetry() time.Duration {
+	if r.readsLockTable() {
+		return writerAbsentRetryLocks
+	}
+	return writerAbsentRetry
+}
+
+// flowActive reports whether a flow has a live writer: whether any
+// process holds the lock every libmxl writer keeps on its flow. A flow
+// the domain does not list has none and is not looked up: on mxlfs a
+// lookup of a flow directory that is not there waits for it to appear.
+//
+// libmxl's mxlIsFlowActive takes that lock exclusively for a moment. A
+// second check at that moment reads the first as a writer, and a producer
+// opening the flow fails to. The lock table is read instead wherever it
+// shows the producers.
 func (r *SourceReconciler) flowActive(ref mxlv1alpha1.FlowRef) (bool, error) {
 	handles, err := r.Domains.For(context.Background(), ref.Domain)
 	if err != nil {
@@ -1202,6 +1226,10 @@ func (r *SourceReconciler) flowActive(ref mxlv1alpha1.FlowRef) (bool, error) {
 	}
 	if err := requireListed(handles.DomainPath(), ref.ID); err != nil {
 		return false, err
+	}
+	if r.readsLockTable() {
+		n, err := flowWriters(filepath.Join(handles.DomainPath(), ref.ID+".mxl-flow", "data"))
+		return n > 0, err
 	}
 	return isFlowActive(inst, ref.ID)
 }
@@ -1941,16 +1969,17 @@ func (r *SourceReconciler) runFlusher(ctx context.Context, done chan struct{}, e
 		// gets by deleting the mirror and letting the requestor
 		// recreate it.
 		// Asked of every failing state rather than only the ones a
-		// reopen resolves: a reader on a flow nothing writes is what
-		// keeps that flow alive, however its own failure reads. libmxl
-		// reclaims a flow directory only once an exclusive lock on it
-		// can be taken, and this reader's handle denies it, so the
-		// directory survives, the local agent keeps publishing Origin
-		// and renewing the Lease, and the flow is never collected.
-		// TransfersNotLanding is the state a source reaches without
-		// asking for a reopen, and it pins the flow exactly as the
-		// wedge states do.
-		if state.status == metav1.ConditionFalse && r.writerGone(entry.flowRef()) {
+		// reopen resolves: TransfersNotLanding is reached without asking
+		// for one, and a reader on a flow nothing writes has nothing to
+		// send however its own failure reads.
+		//
+		// Not while the reader delivered within the stall window. A
+		// producer that restarts jumps its head, which reads as a reader
+		// that fell behind for a whole window; one that crashes again
+		// meanwhile is usually back within seconds, and the reader still
+		// open on its flow then misses nothing.
+		if state.status == metav1.ConditionFalse && !sentWithin(state, r.readerStallAfter()) &&
+			r.writerGone(entry.flowRef()) {
 			state.status = metav1.ConditionFalse
 			state.reason = mxlv1alpha1.ReasonSourceWriterGone
 			state.message = "flow has no live writer; releasing the source reader so the flow can be reclaimed"
@@ -1963,8 +1992,14 @@ func (r *SourceReconciler) runFlusher(ctx context.Context, done chan struct{}, e
 				"mirror", key, "flowID", entry.flowID())
 			// Returning first for the same reason the reopen path does:
 			// closeSourceHandles waits on flusherDone, which this
-			// goroutine closes.
-			go r.closeEntry(key)
+			// goroutine closes. Queued because the pass that waits for the
+			// writer has to follow the close: the publish above may have
+			// failed, or its event been reconciled while the entry was
+			// still there.
+			go func() {
+				r.closeEntry(key)
+				r.reopenEvicted(context.Background(), key)
+			}()
 			return
 		}
 
@@ -2200,6 +2235,11 @@ func (r *SourceReconciler) readerStallAfter() time.Duration {
 		return r.ReaderStallAfter
 	}
 	return defaultReaderStallAfter
+}
+
+// sentWithin reports whether a transfer completed in the last d.
+func sentWithin(s sourceProgressState, d time.Duration) bool {
+	return s.lastSentAt != nil && time.Since(*s.lastSentAt) <= d
 }
 
 // sourceStateEqual reports whether two sourceProgressState values

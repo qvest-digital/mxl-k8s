@@ -8,9 +8,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/qvest-digital/go-mxl/fabrics"
@@ -61,6 +63,7 @@ func TestRunFlusher_ReleasesReaderWhenWriterGoneWithoutARebuildState(t *testing.
 		sources:      map[types.NamespacedName]*sourceEntry{key: entry},
 		attempts:     attemptTable[sourceAddInputs]{},
 		rebuilds:     map[sourceKey]uint32{},
+		redialEvents: make(chan event.GenericEvent, 1),
 		writerLiveFn: func(mxlv1alpha1.FlowRef) (bool, error) { return false, nil },
 		rebuildFn: func(types.NamespacedName) {
 			t.Error("a flow with no writer must be released, not reopened")
@@ -89,6 +92,62 @@ func TestRunFlusher_ReleasesReaderWhenWriterGoneWithoutARebuildState(t *testing.
 	require.NoError(t, c.Get(context.Background(), key, &got))
 	require.Len(t, got.Status.Conditions, 1)
 	assert.Equal(t, mxlv1alpha1.ReasonSourceWriterGone, got.Status.Conditions[0].Reason)
+
+	select {
+	case ev := <-r.redialEvents:
+		assert.Equal(t, key.Name, ev.Object.GetName())
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing asks for the writer again if the event of the publish is lost")
+	}
+}
+
+// A restarted producer jumps its head, which reads as a reader that fell
+// behind for a whole stall window. One that crashed again within it lost
+// its readers on the next tick, and every copy the start of what it wrote
+// once it was back.
+func TestRunFlusher_KeepsAReaderThatJustDeliveredWhenTheWriterIsGone(t *testing.T) {
+	scheme := newSourceTestScheme(t)
+	mirror := mirrorWithFinalizer("m1", "ns1", "node-a", "flow-1", "info-1")
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&mxlv1alpha1.MxlFlowMirror{}).
+		WithObjects(withDescriptors(mirror)...).
+		Build()
+
+	key := types.NamespacedName{Namespace: "ns1", Name: "m1"}
+	entry := stalledEntry(42, ptrTime(time.Now()), 1, time.Now())
+	entry.key = key
+	entry.agedOutAt.Store(ptrTime(time.Now()))
+	require.Equal(t, metav1.ConditionFalse, observedState(entry, defaultReaderStallAfter).status)
+	r := &SourceReconciler{
+		Client:       c,
+		Scheme:       scheme,
+		NodeName:     "node-a",
+		sources:      map[types.NamespacedName]*sourceEntry{key: entry},
+		attempts:     attemptTable[sourceAddInputs]{},
+		rebuilds:     map[sourceKey]uint32{},
+		writerLiveFn: func(mxlv1alpha1.FlowRef) (bool, error) { return false, nil },
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go r.runFlusher(ctx, done, entry, time.Millisecond)
+
+	// The state is published once the check before it let the reader be.
+	require.Eventually(t, func() bool {
+		var m mxlv1alpha1.MxlFlowMirror
+		return c.Get(context.Background(), key, &m) == nil && len(m.Status.Conditions) == 1
+	}, 5*time.Second, time.Millisecond)
+	cancel()
+	<-done
+
+	var got mxlv1alpha1.MxlFlowMirror
+	require.NoError(t, c.Get(context.Background(), key, &got))
+	assert.Equal(t, mxlv1alpha1.ReasonReaderAgedOut, got.Status.Conditions[0].Reason)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	assert.NotNil(t, r.sources[key])
 }
 
 func TestRunFlusher_KeepsReaderWhileTheWriterIsLive(t *testing.T) {
