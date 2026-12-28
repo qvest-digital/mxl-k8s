@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0-rc.77](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.76...v1.1.0-rc.77) (2026-12-28)
+
+
+### Bug Fixes
+
+* **gateway:** keep mirrors through a repeated producer crash ([#554](https://github.com/qvest-digital/mxl-k8s/issues/554)) ([2580a94](https://github.com/qvest-digital/mxl-k8s/commit/2580a948b42e1c4022e362754dd78a6029436f0f))
+* **gateway:** keep readers on the ring whose origin appears ([#556](https://github.com/qvest-digital/mxl-k8s/issues/556)) ([f22f430](https://github.com/qvest-digital/mxl-k8s/commit/f22f43017838dd255353d2affc80e8cbee1c755a))
+
 ## [1.1.0-rc.76](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.75...v1.1.0-rc.76) (2026-12-27)
 
 
