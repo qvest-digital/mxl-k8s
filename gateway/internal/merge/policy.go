@@ -33,13 +33,16 @@ type Member struct {
 // The primary, at first the first member, serves every grain it has.
 // Another member serves a grain the primary skipped at once, and one
 // the primary is merely late with after Tolerance, and then becomes the
-// primary. An index no member delivers within Skew grains of the
-// leading member is published from the INVALID placeholder, source
-// Placeholder.
+// primary. An index no member delivers within Skew of the first pass
+// that saw a member past it is published from the INVALID placeholder,
+// source Placeholder. The budget is time, not grains: a member that
+// comes back starts past an index the others are about to deliver, and
+// can write several at once. A member's head is at a grain from its
+// first slice on, so one still being written at the head is not late.
 type Discrete struct {
-	Grains      uint   // ring depth
-	Data        bool   // a data flow: committed means complete
-	Skew        uint64 // in grains
+	Grains      uint // ring depth
+	Data        bool // a data flow: committed means complete
+	Skew        time.Duration
 	Tolerance   time.Duration
 	Ordered     bool // keep a primary; false serves first arrival
 	Placeholder int  // the source index of the INVALID grain
@@ -50,6 +53,9 @@ type Discrete struct {
 
 	waitingIndex uint64
 	waitingSince time.Time
+
+	lead   uint64      // the highest member head seen
+	passed []time.Time // per slot, when lead went past the index it holds
 
 	seen []uint64 // per member, the head Retire last saw
 	late []uint64 // per member, how far its head was behind due when it last moved
@@ -78,7 +84,7 @@ func NewDiscrete(grains uint, placeholder int) *Discrete {
 	for i := range cur {
 		cur[i] = placeholder
 	}
-	return &Discrete{Grains: grains, Placeholder: placeholder, Primary: -1, Current: cur, Tolerance: 2 * time.Millisecond}
+	return &Discrete{Grains: grains, Placeholder: placeholder, Primary: -1, Current: cur, passed: make([]time.Time, grains), Tolerance: 2 * time.Millisecond}
 }
 
 func (d *Discrete) serves(m Member, index uint64) bool {
@@ -108,6 +114,12 @@ func (d *Discrete) Step(members []Member, now time.Time) (selects []Select, head
 	}
 	if d.Head == 0 && lead > 0 {
 		d.Head = lead - 1 // start at the leading member's newest grain
+	}
+	if lead > d.lead {
+		for i := max(d.lead, lead-min(lead, uint64(d.Grains)-1)); i < lead; i++ {
+			d.passed[i%uint64(d.Grains)] = now
+		}
+		d.lead = lead
 	}
 	for d.Head < lead {
 		index := d.Head + 1
@@ -140,8 +152,12 @@ func (d *Discrete) Step(members []Member, now time.Time) (selects []Select, head
 			}
 		}
 		if pick < 0 {
-			if lead < index+d.Skew {
+			if index == lead {
 				break
+			}
+			// One the leading member's ring no longer holds is not waited for.
+			if late := now.Sub(d.passed[slot]); lead-index < uint64(d.Grains)-1 && late < d.Skew {
+				return selects, d.Head, d.Skew - late
 			}
 			pick = d.Placeholder
 		}

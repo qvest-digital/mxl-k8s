@@ -553,7 +553,7 @@ func (e *Engine) buildDiscrete(tmp string) error {
 	e.disc.Data = e.members[0].format() == formatData
 	e.disc.Ordered = e.spec.Ordered
 	e.period = time.Duration(float64(time.Second) * float64(e.rate.denominator) / float64(e.rate.numerator))
-	e.disc.Skew = max(uint64(e.spec.Skew/e.period), 1)
+	e.disc.Skew = e.spec.Skew
 	e.disc.Tolerance = ToleranceFor(e.spec.Skew)
 	return nil
 }

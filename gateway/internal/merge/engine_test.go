@@ -557,7 +557,7 @@ func TestEnginePublishesTheHeadBeforeMovingASlotReadersTrust(t *testing.T) {
 		b.commit(i)
 	}
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	now := time.Unix(0, 0)
 	_, head, _ := d.Step([]Member{a.member(), b.member()}, now)
 	e.publish(head)
@@ -600,7 +600,7 @@ func TestEngineRetiresASlotBeforeTheBoundaryAMemberWritesItAt(t *testing.T) {
 	guard := (&Engine{period: 20 * time.Millisecond}).retireGuard()
 	a, b := newRing(grains), newRing(grains)
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	// Both write at the clock up to 119, then lose 120: the output stays
 	// at 119, and readers trust 101 on.
 	for i := uint64(100); i <= 119; i++ {

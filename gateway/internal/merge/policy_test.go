@@ -63,7 +63,7 @@ func drive(t *testing.T, d *Discrete, rings []*ring, start, end uint64, drop fun
 func TestDiscreteServesEveryGrainSomeMemberHas(t *testing.T) {
 	a, b := newRing(20), newRing(20)
 	d := NewDiscrete(20, 2)
-	d.Ordered, d.Skew = true, 2
+	d.Ordered, d.Skew = true, 40*time.Millisecond
 	// Staggered outages: a misses [100,150), b misses [200,250).
 	drop := func(m int, i uint64) bool {
 		return (m == 0 && i >= 100 && i < 150) || (m == 1 && i >= 200 && i < 250)
@@ -81,7 +81,7 @@ func TestDiscreteServesEveryGrainSomeMemberHas(t *testing.T) {
 func TestDiscretePublishesInvalidOnlyWhereEveryMemberDropped(t *testing.T) {
 	a, b := newRing(20), newRing(20)
 	d := NewDiscrete(20, 2)
-	d.Ordered, d.Skew = true, 2
+	d.Ordered, d.Skew = true, 40*time.Millisecond
 	drop := func(m int, i uint64) bool { return i == 120 || (m == 0 && i == 130) }
 	shown := drive(t, d, []*ring{a, b}, 10, 200, drop)
 
@@ -94,7 +94,7 @@ func TestDiscretePublishesInvalidOnlyWhereEveryMemberDropped(t *testing.T) {
 func TestDiscreteOrderedStaysOnThePrimary(t *testing.T) {
 	a, b := newRing(20), newRing(20)
 	d := NewDiscrete(20, 2)
-	d.Ordered, d.Skew = true, 2
+	d.Ordered, d.Skew = true, 40*time.Millisecond
 	switches := 0
 	now := time.Unix(0, 0)
 	for i := uint64(10); i < 300; i++ {
@@ -125,7 +125,7 @@ func TestDiscreteOrderedStaysOnThePrimary(t *testing.T) {
 func TestDiscreteRidesOutJitterWithinTheBudget(t *testing.T) {
 	a, b := newRing(20), newRing(20)
 	d := NewDiscrete(20, 2)
-	d.Ordered, d.Skew, d.Tolerance = true, 2, ToleranceFor(40*time.Millisecond)
+	d.Ordered, d.Skew, d.Tolerance = true, 40*time.Millisecond, ToleranceFor(40*time.Millisecond)
 	now := time.Unix(0, 0)
 	a.commit(9) // a arrives first once, and becomes the primary
 	d.Step([]Member{a.member(), b.member()}, now)
@@ -179,7 +179,7 @@ func TestDiscreteOrderedStartsOnTheFirstMember(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a, b := newRing(20), newRing(20)
 			d := NewDiscrete(20, 2)
-			d.Ordered, d.Skew, d.Tolerance = tc.ordered, 2, ToleranceFor(40*time.Millisecond)
+			d.Ordered, d.Skew, d.Tolerance = tc.ordered, 40*time.Millisecond, ToleranceFor(40*time.Millisecond)
 			now := time.Unix(0, 0)
 			b.commit(10)
 			_, _, wait := d.Step([]Member{a.member(), b.member()}, now)
@@ -203,9 +203,9 @@ func TestDiscreteJudgesDataGrainsByCommit(t *testing.T) {
 	a := newRing(20)
 	a.partial = true
 	video := NewDiscrete(20, 1)
-	video.Skew = 100
+	video.Skew = 2 * time.Second
 	data := NewDiscrete(20, 1)
-	data.Data, data.Skew = true, 100
+	data.Data, data.Skew = true, 2*time.Second
 	for i := uint64(10); i < 30; i++ {
 		a.commit(i)
 	}
@@ -326,7 +326,7 @@ func TestDiscreteRetiresNothingWhileTheOutputTrailsTheClockByOne(t *testing.T) {
 	const grains = 20
 	a, b := newRing(grains), newRing(grains)
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	now := time.Unix(0, 0)
 	for i := uint64(100); i < 160; i++ {
 		a.commit(i)
@@ -347,7 +347,7 @@ func TestDiscreteRetiresSlotsTheMembersOverwriteWhileItLags(t *testing.T) {
 	const grains = 20
 	a, b := newRing(grains), newRing(grains)
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	now := time.Unix(0, 0)
 	retired := 0
 	for i := uint64(100); i < 160; i++ {
@@ -401,7 +401,7 @@ func TestDiscreteRetiresForAMemberBehindTheClockOnlyWhatItOverwrites(t *testing.
 	const grains = 20
 	a, b := newRing(grains), newRing(grains)
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	now := time.Unix(0, 0)
 	retired := 0
 	for i := uint64(100); i < 160; i++ {
@@ -460,7 +460,7 @@ func TestDiscreteRetiresToTheMemberThatStillHoldsTheIndex(t *testing.T) {
 		}
 	}
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew, d.Head, d.Primary = true, 10, 119, 0
+	d.Ordered, d.Skew, d.Head, d.Primary = true, 200*time.Millisecond, 119, 0
 	for i := range d.Current {
 		d.Current[i] = 0
 	}
@@ -608,7 +608,7 @@ func TestDiscreteDropMovesAReplacedMembersSlotsToWhatStillHoldsThem(t *testing.T
 	const grains = 20
 	a, b := newRing(grains), newRing(grains)
 	d := NewDiscrete(grains, 2)
-	d.Ordered, d.Skew = true, 8
+	d.Ordered, d.Skew = true, 160*time.Millisecond
 	now := time.Unix(0, 0)
 	var head uint64
 	for i := uint64(100); i <= 119; i++ {
@@ -1311,4 +1311,114 @@ func BenchmarkZeroRunStartPage(b *testing.B) {
 			}
 		})
 	}
+}
+
+// A member that comes back starts at an index of its own, ahead of what
+// the one serving has delivered. The grain before it is late then, not
+// lost, and gets the whole budget in time: counted in grains, the budget
+// was over once the returning member had written that many, which it does
+// at once.
+func TestDiscreteWaitsTheBudgetForAGrainAReturningMemberSkipped(t *testing.T) {
+	for _, ahead := range []uint64{1, 2, 5} {
+		t.Run(fmt.Sprintf("%d ahead", ahead), func(t *testing.T) {
+			a, b := newRing(20), newRing(20)
+			d := NewDiscrete(20, 2)
+			d.Ordered, d.Skew = true, 40*time.Millisecond
+			now := time.Unix(0, 0)
+			step := func() (uint64, time.Duration) {
+				_, head, wait := d.Step([]Member{a.member(), b.member()}, now)
+				return head, wait
+			}
+			a.commit(255)
+			step()
+			for i := uint64(1); i <= ahead; i++ { // all before one pass
+				b.commit(256 + i)
+			}
+			head, wait := step()
+			require.Equal(t, uint64(255), head)
+			require.Equal(t, 40*time.Millisecond, wait, "the engine sleeps until the budget ends")
+			now = now.Add(39 * time.Millisecond)
+			head, _ = step()
+			require.Equal(t, uint64(255), head)
+
+			a.commit(256)
+			head, _ = step()
+			require.GreaterOrEqual(t, head, uint64(256))
+			require.Equal(t, 0, d.Current[256%20], "the late grain is the serving member's")
+		})
+	}
+}
+
+// Every index the leading member passed at once is late from that moment
+// on, so an outage of all members costs the budget once, not per grain.
+func TestDiscreteSpendsTheBudgetOnceForARunOfLostGrains(t *testing.T) {
+	a := newRing(20)
+	d := NewDiscrete(20, 1)
+	d.Ordered, d.Skew = true, 40*time.Millisecond
+	now := time.Unix(0, 0)
+	a.commit(100)
+	d.Step([]Member{a.member()}, now)
+	a.commit(110)
+	_, head, _ := d.Step([]Member{a.member()}, now)
+	require.Equal(t, uint64(100), head)
+	now = now.Add(40 * time.Millisecond)
+	_, head, _ = d.Step([]Member{a.member()}, now)
+	require.Equal(t, uint64(110), head)
+	for i := uint64(101); i < 110; i++ {
+		require.Equal(t, 1, d.Current[i%20])
+	}
+
+	// Grains the ring no longer holds are not waited for.
+	a.commit(200)
+	_, head, _ = d.Step([]Member{a.member()}, now)
+	require.Equal(t, uint64(181), head)
+}
+
+// libmxl moves a member's head to a grain with its first slices. One
+// written slice by slice takes most of a period, which can be longer than
+// the budget, and is not late while no member is past it.
+func TestDiscreteWaitsForAGrainStillBeingWritten(t *testing.T) {
+	for _, c := range []struct{ period, budget time.Duration }{
+		{time.Second / 24, 40 * time.Millisecond},
+		{20 * time.Millisecond, 10 * time.Millisecond},
+	} {
+		t.Run(fmt.Sprintf("%v in %v", c.budget, c.period), func(t *testing.T) {
+			a := newRing(20)
+			d := NewDiscrete(20, 1)
+			d.Ordered, d.Skew = true, c.budget
+			now := time.Unix(0, 0)
+			a.commit(99)
+			d.Step([]Member{a.member()}, now)
+			for i := uint64(100); i < 150; i++ {
+				a.partial = true
+				a.commit(i)
+				d.Step([]Member{a.member()}, now)
+				now = now.Add(c.period)
+				d.Step([]Member{a.member()}, now)
+				a.partial = false
+				a.commit(i)
+				_, head, _ := d.Step([]Member{a.member()}, now)
+				require.Equal(t, i, head)
+				require.Equal(t, 0, d.Current[i%20], "index %d", i)
+			}
+		})
+	}
+}
+
+// The budget of a lost grain runs on while the leading member writes the
+// next ones, or the output would stand still until the ring is over.
+func TestDiscreteBudgetRunsOnWhileTheLeaderAdvances(t *testing.T) {
+	a := newRing(20)
+	d := NewDiscrete(20, 1)
+	d.Ordered, d.Skew = true, 40*time.Millisecond
+	now := time.Unix(0, 0)
+	a.commit(100)
+	d.Step([]Member{a.member()}, now)
+	for i, want := range []uint64{100, 100, 104} { // 101 is lost
+		a.commit(102 + uint64(i))
+		_, head, _ := d.Step([]Member{a.member()}, now)
+		require.Equal(t, want, head)
+		now = now.Add(20 * time.Millisecond)
+	}
+	require.Equal(t, 1, d.Current[101%20])
 }
