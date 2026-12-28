@@ -154,18 +154,64 @@ func TestFilledPlaceholderLosesItsMarker(t *testing.T) {
 // and no marker to remove. The marker a placeholder held afterwards
 // would then sit on the copy for as long as the mirror lives, and the
 // agent never publishes the copy as a location.
-func TestFlowATargetFilledFirstGetsNoPlaceholder(t *testing.T) {
+// The targets of a gateway that has just started fill their flows before
+// any placeholder is held, and the locations are published already. Such
+// a copy carries no marker, and its ring has to outlive its mirror all
+// the same: a reader left on it is served by the next mirror.
+func TestFlowATargetFilledFirstKeepsItsRing(t *testing.T) {
 	h := newDomain(t)
-	m := newManager(t, h, flow(origin))
+	m := newManager(t, h, flow(origin, mxlv1alpha1.MxlFlowLocation{NodeName: "node-a", Phase: mxlv1alpha1.MxlFlowLocationReady}))
 	w, _, err := h.inst.NewWriter(flowDef)
 	require.NoError(t, err, "the target's writer")
-	t.Cleanup(func() { _ = w.Close() })
 	m.Filled(h.dir, flowID)
+	ring := func() uint64 {
+		fi, err := os.Stat(filepath.Join(h.dir, flowID+".mxl-flow", "data"))
+		require.NoError(t, err)
+		return fi.Sys().(*syscall.Stat_t).Ino
+	}
+	before := ring()
+
+	m.holdUnheld(context.Background(), logr.Discard())
+
+	require.Equal(t, []string{flowID}, m.Held())
+	require.Empty(t, m.unheld())
+	require.False(t, IsPlaceholder(h.dir, flowID), "a copy a target fills carries no marker")
+
+	require.NoError(t, w.Close())
+	m.Unfilled(h.dir, flowID)
+	require.True(t, IsPlaceholder(h.dir, flowID))
+	require.Equal(t, before, ring())
+}
+
+// A target that opened the flow in its new geometry and gives up while the
+// copy is being held leaves a placeholder, whose marker the retiring of the
+// one before must not take: the agent would read it as a copy for good.
+func TestFilledCopyGivenUpWhileHeldKeepsItsMarker(t *testing.T) {
+	h := newDomain(t)
+	m := newManager(t, h, flow(origin))
+	reconcileFlow(t, m)
+	def := strings.Replace(flowDef, `"frame_width":320`, `"frame_width":640`, 1)
+	var f mxlv1alpha1.MxlFlow
+	name := types.NamespacedName{Name: flowID}
+	require.NoError(t, m.Client.Get(context.Background(), name, &f))
+	f.Spec.Definition.Raw = []byte(def)
+	require.NoError(t, m.Client.Update(context.Background(), &f))
+	fh := &fillingHandles{handles: h}
+	m.Domain = func(context.Context, string) (Handles, error) {
+		w, _, err := h.inst.NewWriter(def)
+		require.NoError(t, err)
+		m.Filled(h.dir, flowID)
+		fh.fill = func() {
+			m.Unfilled(h.dir, flowID)
+			_ = w.Close()
+		}
+		return fh, nil
+	}
 
 	reconcileFlow(t, m)
 
-	require.Empty(t, m.Held())
-	require.False(t, IsPlaceholder(h.dir, flowID), "a copy a target fills carries no marker")
+	require.Equal(t, []string{flowID}, m.Held())
+	require.True(t, IsPlaceholder(h.dir, flowID))
 }
 
 // fillingHandles fills the flow, as a target does, while the manager

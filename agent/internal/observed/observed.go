@@ -94,6 +94,10 @@ type ProcUse struct {
 	Domain    string // the MxlDomain name; empty for the primary domain
 	FlowID    string
 	Direction Direction
+	// Ring reports that the process maps a grain or the channels of the
+	// flow as it is on disk, which every reader does; one that maps the
+	// header alone, or files since removed, reads nothing written now.
+	Ring bool
 }
 
 // ScanProcs returns every flow each process in a pod uses, once per
@@ -133,10 +137,11 @@ func (s *Scanner) ScanProcs() ([]ProcUse, error) {
 				if d == Output {
 					out[i].Direction = Output
 				}
+				out[i].Ring = out[i].Ring || m.ring
 				continue
 			}
 			seen[k] = len(out)
-			out = append(out, ProcUse{PID: pid, Pod: pod, Domain: m.domain, FlowID: m.flow, Direction: d})
+			out = append(out, ProcUse{PID: pid, Pod: pod, Domain: m.domain, FlowID: m.flow, Direction: d, Ring: m.ring})
 		}
 	}
 	return out, nil
@@ -158,6 +163,7 @@ type mapping struct {
 	domain, flow string
 	devIno       string // "maj:min:ino" as /proc/locks prints it
 	data         bool
+	ring         bool // a grain or the channels, not removed
 }
 
 // flowMappings lists the flow files pid maps on a known domain device.
@@ -187,6 +193,7 @@ func (s *Scanner) flowMappings(root string, pid int, domains map[string]string) 
 		out = append(out, mapping{
 			domain: domain, flow: strings.ToLower(m[1]),
 			devIno: dev + ":" + ino, data: m[2] == "data",
+			ring: m[2] != "data" && m[3] == "",
 		})
 	}
 	return out

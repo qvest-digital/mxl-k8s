@@ -233,3 +233,83 @@ func resourceVersion(t *testing.T, c client.Client, m *mxlv1alpha1.MxlFlowMirror
 	require.NoError(t, c.Get(context.Background(), client.ObjectKeyFromObject(m), &got))
 	return got.ResourceVersion
 }
+
+// ringReader is a process of pod uid that maps the ring of the test flow.
+func ringReader(pid int, uid string) observed.ProcUse {
+	return observed.ProcUse{PID: pid, Pod: uid, FlowID: flowID, Direction: observed.Input, Ring: true}
+}
+
+// A reader that opens the copy just before the operator collects its
+// mirror is named by no sweep. It is still on the ring once the mirror is
+// gone, and has to be found there: it does not open the flow again.
+func TestStillReading_MirrorCollectedUnderALateReader(t *testing.T) {
+	ctx := context.Background()
+	gone := handoverPod("p", "engine-old", "uid-old", time.Hour)
+	late := handoverPod("p", "engine-new", "uid-new", 2*time.Minute)
+	other := handoverPod("q", "preview", "uid-other", time.Minute)
+	relay := handoverPod("p", "vm", "uid-relay", time.Hour)
+	gateway := handoverPod("mxl-system", "gateway", "uid-gateway", time.Hour)
+	leaving := handoverPod("p", "leaving", "uid-leaving", time.Hour)
+	leaving.Finalizers = []string{"test/hold"}
+	m := onDemandMirror(gone)
+	d, c := handoverDispatcher(t, m, late, other, relay, gateway, leaving)
+	require.NoError(t, c.Delete(ctx, leaving))
+
+	require.NoError(t, d.HandOver(ctx, reads()), "the periodic sweep, before the late reader opened")
+	require.NoError(t, c.Delete(ctx, m))
+
+	header := ringReader(3, "uid-relay")
+	header.Ring = false
+	writer := ringReader(6, "uid-new")
+	writer.Direction = observed.Output
+	ref := mxlv1alpha1.FlowRef{ID: flowID}
+	got, err := d.StillReading(ctx, []mxlv1alpha1.FlowRef{ref}, func() ([]observed.ProcUse, error) {
+		return []observed.ProcUse{ringReader(1, "uid-new"), ringReader(2, "uid-other"), header,
+			ringReader(4, "uid-gateway"), ringReader(5, "uid-leaving"), writer}, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[mxlv1alpha1.FlowRef]int32{ref: 1}, got,
+		"one asks for all: readers in two namespaces would each get a mirror")
+}
+
+// The gateway drops and reopens a copy with its mirror in place, which
+// brings the marker back for a moment. A reader in another namespace
+// must not get a second mirror for that.
+func TestStillReading_MirrorInPlace_IsNotAskedForAgain(t *testing.T) {
+	m := onDemandMirror(handoverPod("p", "engine", "uid-1", time.Hour))
+	d, _ := handoverDispatcher(t, m, handoverPod("q", "preview", "uid-2", time.Minute))
+	require.NoError(t, d.HandOver(context.Background(), reads()))
+	got, err := d.StillReading(context.Background(), []mxlv1alpha1.FlowRef{{ID: flowID}}, func() ([]observed.ProcUse, error) {
+		return []observed.ProcUse{ringReader(2, "uid-2")}, nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+// Removing a receiver's mirror is a decision about its readers, and
+// nothing on demand may undo it. It costs no walk of /proc either.
+func TestStillReading_MirrorNotCreatedOnDemand_IsLeftGone(t *testing.T) {
+	d, _ := handoverDispatcher(t, handoverPod("p", "engine", "uid-1", time.Hour))
+	require.NoError(t, d.HandOver(context.Background(), reads("uid-1")))
+	got, err := d.StillReading(context.Background(), []mxlv1alpha1.FlowRef{{ID: flowID}}, func() ([]observed.ProcUse, error) {
+		t.Error("scanned for a mirror nobody asked for on demand")
+		return nil, nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+// A name is forgotten in time, so a mirror a receiver declares under it
+// later is not taken for one created on demand.
+func TestStillReading_ForgetsMirrorsLongGone(t *testing.T) {
+	ctx := context.Background()
+	m := onDemandMirror(handoverPod("p", "engine", "uid-1", time.Hour))
+	d, c := handoverDispatcher(t, m)
+	now := time.Now()
+	d.nowFn = func() time.Time { return now }
+	require.NoError(t, d.HandOver(ctx, reads()))
+	require.NoError(t, c.Delete(ctx, m))
+	now = now.Add(onDemandMemory + time.Second)
+	require.NoError(t, d.HandOver(ctx, reads()))
+	assert.Empty(t, d.onDemand)
+}

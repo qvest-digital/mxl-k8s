@@ -90,12 +90,16 @@ func TestScanProcsReportsEachProcessOnce(t *testing.T) {
 	root := proc(t, "1: FLOCK  ADVISORY  READ 11 00:2a:101 0 EOF\n", map[int][2]string{
 		11: {cg, ring + data},
 		12: {cg, data + ring},
+		13: {cg, data},
+		14: {cg, data + "7f02-7f03 r--s 00000000 00:2a 102 /run/mxl/domain/" + flowA + ".mxl-flow/channels (deleted)\n"},
 	})
 	s := &Scanner{ProcRoot: root, Domains: func() map[string]string { return map[string]string{"00:2a": ""} }}
 	got, err := s.ScanProcs()
 	require.NoError(t, err)
 	require.ElementsMatch(t, []ProcUse{
-		{PID: 11, Pod: podW, FlowID: flowA, Direction: Output},
-		{PID: 12, Pod: podW, FlowID: flowA, Direction: Input},
+		{PID: 11, Pod: podW, FlowID: flowA, Direction: Output, Ring: true},
+		{PID: 12, Pod: podW, FlowID: flowA, Direction: Input, Ring: true},
+		{PID: 13, Pod: podW, FlowID: flowA, Direction: Input}, // the header alone
+		{PID: 14, Pod: podW, FlowID: flowA, Direction: Input}, // a ring since replaced
 	}, got)
 }

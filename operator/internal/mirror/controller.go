@@ -87,7 +87,8 @@ const DefaultGracePeriod = 5 * time.Minute
 // to such a reader from the flows its processes map, on a sweep every
 // ten seconds and, on mxlfs, soon after a copy is opened. This has to
 // outlast the ten-second sweep, or the old pod going takes the mirror
-// from a reader still using it.
+// from a reader still using it. A reader that opens the copy as this
+// ends loses the mirror; on mxlfs the agent then asks for a new one.
 const RequestorHandover = 30 * time.Second
 
 // Reconciler drives one MxlFlowMirror through its lifecycle.

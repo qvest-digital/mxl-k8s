@@ -63,11 +63,17 @@ without the grace period: at once for a receiver, after a 30s handover
 window for a requestor pod. A reader replaced on the same node opens
 the mirrored copy that is already there, so it never asks for the
 mirror and is never recorded as its requestor; the agent on the target
-node, sweeping every 10s and, on mxlfs, a second after a copy is
+node, sweeping every 10s and, on mxlfs, 0.2s after a copy is
 opened, names a pod whose processes still map the
-flow as the new `spec.requestor` inside that window. The window rests
-on that agent: if it is down for more than about 20s while a reader is
-replaced, the mirror is collected under the new reader as before. That
+flow as the new `spec.requestor` inside that window. A reader that
+opens the copy as the window ends can still lose the mirror. On mxlfs
+the gateway then turns the copy back into a placeholder and keeps its
+ring, and the agent asks for a new on-demand mirror for a pod still
+mapping it, so the reader sees a gap of one to two seconds, longer
+while the old mirror is still terminating, and goes on without opening
+the flow again. Both rest on that agent: if it is down
+while a reader is replaced, the mirror is collected under the new
+reader and stays gone until the flow is opened again. That
 verdict is
 confirmed against the apiserver rather than
 the informer cache first, so it cannot race a pod created a moment

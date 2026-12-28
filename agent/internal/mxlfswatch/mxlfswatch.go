@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,9 @@ type Trigger struct {
 	// can wait on the API server, and the opens of placeholders queue
 	// behind it. It must not block. Nil is not called.
 	CopyOpened func()
+	// Readers returns, of the flows ids, those whose mirror is gone and
+	// that pods still read, with a process reading each; see RunUnfilled.
+	Readers func(ctx context.Context, ids []string) (map[string]int32, error)
 	// Window is how long one process's open of one flow counts as one
 	// request; libmxl opens every grain file of a flow in a burst.
 	Window time.Duration
@@ -143,14 +147,14 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 		err := t.Dispatcher.Materialize(ctx, pid, path)
 		if err == nil {
 			if retries > 0 {
-				t.Log.Info("placeholder opened, mirror requested again and granted", "flowID", id, "pid", pid)
+				t.Log.Info("placeholder read, mirror requested again and granted", "flowID", id, "pid", pid)
 			}
 			return
 		}
 		var r retryable
 		says := errors.As(err, &r)
 		if says && r.RetryAfter() <= 0 || !says && retries == 0 || errors.Is(err, intent.ErrMirrorNotReady) {
-			t.Log.Info("placeholder opened, no mirror", "flowID", id, "pid", pid, "reason", err.Error())
+			t.Log.Info("placeholder read, no mirror", "flowID", id, "pid", pid, "reason", err.Error())
 			return
 		}
 		wait := backoff
@@ -165,7 +169,7 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 			backoff = min(2*backoff, maxRetry)
 		}
 		if retries == 0 {
-			t.Log.Info("placeholder opened, no mirror yet; asking again while the process runs",
+			t.Log.Info("placeholder read, no mirror yet; asking again while the process runs",
 				"flowID", id, "pid", pid, "reason", err.Error(), "after", wait)
 		}
 		select {
@@ -219,6 +223,14 @@ func (t *Trigger) Handle(ctx context.Context, o fanotify.Open) bool {
 	if t.Ours != nil && t.Ours(ctx, o.PID) {
 		return false
 	}
+	return t.ask(ctx, &t.requests, o.PID, id)
+}
+
+// ask starts the request for a mirror of flow id for process pid, in wg,
+// and reports whether it did.
+func (t *Trigger) ask(ctx context.Context, wg *sync.WaitGroup, pid int32, id string) bool {
+	domain := t.Domain
+	key := fmt.Sprintf("%d/%s/%s", pid, domain, id)
 	// One request per process and flow: an open again after the window,
 	// while an earlier request is still waiting to ask again, starts none.
 	t.mu.Lock()
@@ -231,17 +243,83 @@ func (t *Trigger) Handle(ctx context.Context, o fanotify.Open) bool {
 	}
 	t.asking[key] = true
 	t.mu.Unlock()
-	t.requests.Add(1)
+	wg.Add(1)
 	go func() {
-		defer t.requests.Done()
+		defer wg.Done()
 		defer func() {
 			t.mu.Lock()
 			delete(t.asking, key)
 			t.mu.Unlock()
 		}()
-		t.request(ctx, o.PID, domain, id)
+		t.request(ctx, pid, domain, id)
 	}()
 	return true
+}
+
+// unfilledAfter is when the readers of a ring whose mirror went are looked
+// for: once the gateways have let go of the mirror's name and a reader
+// that opened the ring last has mapped it, and again for one slower to.
+var unfilledAfter = []time.Duration{time.Second, 5 * time.Second}
+
+// readersTimeout bounds one look for readers, which the next waits for.
+const readersTimeout = 10 * time.Second
+
+// RunUnfilled asks for a mirror again for the processes that still read a
+// flow of unfilled, the flows whose copy became a placeholder, until ctx
+// ends. The gateway keeps the ring, so such a process goes on reading once
+// a mirror fills it again; it opened the ring while it was a copy and does
+// not open it again, so no open asks for it.
+func (t *Trigger) RunUnfilled(ctx context.Context, unfilled <-chan string) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	due := make(chan string)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case id := <-unfilled:
+			for _, after := range unfilledAfter {
+				time.AfterFunc(after, func() {
+					select {
+					case due <- id:
+					case <-ctx.Done():
+					}
+				})
+			}
+		case id := <-due:
+			// Mirrors that went together are looked at together.
+			ids := []string{id}
+			for together := time.After(50 * time.Millisecond); together != nil; {
+				select {
+				case id := <-due:
+					ids = append(ids, id)
+				case <-together:
+					together = nil
+				}
+			}
+			t.askUnfilled(ctx, &wg, ids)
+		}
+	}
+}
+
+// askUnfilled asks for the flows of ids that are placeholders and read.
+func (t *Trigger) askUnfilled(ctx context.Context, wg *sync.WaitGroup, ids []string) {
+	ids = slices.DeleteFunc(ids, func(id string) bool { return !mxlv1alpha1.IsPlaceholder(t.Domain, id) })
+	if len(ids) == 0 {
+		return
+	}
+	lctx, cancel := context.WithTimeout(ctx, readersTimeout)
+	defer cancel()
+	readers, err := t.Readers(lctx, ids)
+	if err != nil {
+		t.Log.Error(err, "look for readers of flows whose mirror is gone")
+		return
+	}
+	for id, pid := range readers {
+		if t.ask(ctx, wg, pid, id) {
+			t.Log.Info("mirror gone under a reader, asking for it again", "flowID", id, "pid", pid)
+		}
+	}
 }
 
 // OpenWatch feeds a Trigger the opens on one filesystem.
