@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -355,7 +356,7 @@ func TestRunMxlfsFailsOnADirectoryThatIsNoMxlfs(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	dir := t.TempDir()
 
-	wait, err := runMxlfs(ctx, dir, &flowpublisher.Publisher{Client: c, DomainPath: dir}, nil, nil, nil)
+	wait, err := runMxlfs(ctx, dir, &flowpublisher.Publisher{Client: c, DomainPath: dir}, nil, nil, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, wait)
 }
@@ -432,4 +433,36 @@ func TestDomainDirs(t *testing.T) {
 	}}
 	assert.Equal(t, map[string]string{"": "/run/mxl/domain", "studio": "/run/mxl/domains/studio"},
 		domainDirs("/run/mxl/domain", doms))
+}
+
+// The operator collects a mirror 30 s after its requestor went. A reader
+// that opens the copy just after a sweep has to be seen before the next
+// one, which may come too late.
+func TestRunSweeps_OpenedCopyIsSweptBeforeTheNextPeriod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		opens := make(chan struct{}, 1)
+		start := time.Now()
+		var sweeps, opened []time.Duration
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			runSweeps(ctx, 10*time.Second, opens, time.Second,
+				func() { sweeps = append(sweeps, time.Since(start)) },
+				func() { opened = append(opened, time.Since(start)) })
+		}()
+
+		time.Sleep(10500 * time.Millisecond)
+		opens <- struct{}{}
+		time.Sleep(500 * time.Millisecond)
+		opens <- struct{}{} // the same burst: no second sweep
+		time.Sleep(4 * time.Second)
+		opens <- struct{}{} // a later open gets its own
+		time.Sleep(6 * time.Second)
+		cancel()
+		<-done
+
+		assert.Equal(t, []time.Duration{10 * time.Second, 20 * time.Second}, sweeps)
+		assert.Equal(t, []time.Duration{11500 * time.Millisecond, 16 * time.Second}, opened)
+	})
 }
