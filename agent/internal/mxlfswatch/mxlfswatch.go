@@ -57,6 +57,11 @@ type Trigger struct {
 	// Ours reports whether pid belongs to mxl-k8s itself: the gateway
 	// creating and filling placeholders, the exporter reading them.
 	Ours func(ctx context.Context, pid int32) bool
+	// CopyOpened is called for every open of a ring that is no
+	// placeholder, by mxl-k8s itself included: telling whose open it is
+	// can wait on the API server, and the opens of placeholders queue
+	// behind it. It must not block. Nil is not called.
+	CopyOpened func()
 	// Window is how long one process's open of one flow counts as one
 	// request; libmxl opens every grain file of a flow in a burst.
 	Window time.Duration
@@ -175,8 +180,9 @@ func (t *Trigger) request(ctx context.Context, pid int32, domain, id string) {
 }
 
 // Handle starts a mirror for an open of a placeholder's ring, once per
-// process and flow per Window. It does not wait for the mirror; the
-// OpenWatch running the trigger does, before Run returns.
+// process and flow per Window, and reports whether it did. It does not
+// wait for the mirror; the OpenWatch running the trigger does, before Run
+// returns. An open of any other ring goes to CopyOpened.
 func (t *Trigger) Handle(ctx context.Context, o fanotify.Open) bool {
 	m := ringFile.FindStringSubmatch(o.Path)
 	if m == nil || o.PID <= 0 {
@@ -184,6 +190,9 @@ func (t *Trigger) Handle(ctx context.Context, o fanotify.Open) bool {
 	}
 	domain, id := t.Domain, strings.ToLower(m[1])
 	if !mxlv1alpha1.IsPlaceholder(domain, id) {
+		if t.CopyOpened != nil {
+			t.CopyOpened()
+		}
 		return false
 	}
 	key := fmt.Sprintf("%d/%s/%s", o.PID, domain, id)

@@ -95,6 +95,33 @@ func TestOpensThatAreNotPlaceholderRingsRequestNothing(t *testing.T) {
 	require.False(t, tr.Handle(context.Background(), fanotify.Open{PID: 77, Path: copyRing}), "a copy is not a placeholder")
 }
 
+// A pod that opens a copy asks for no mirror, so nothing else tells the
+// agent it now reads one whose requestor may be gone. Whose open it is
+// must not be asked: that can wait on the API server, with the opens of
+// placeholders queued behind it.
+func TestOpeningACopyIsReportedWithoutAskingWhose(t *testing.T) {
+	d := domainWithPlaceholder(t)
+	require.NoError(t, os.Remove(mxlv1alpha1.PlaceholderMarker(d, id)))
+	r := &recorder{done: make(chan struct{}, 8)}
+	tr := newTrigger(r, false, d)
+	tr.Ours = func(context.Context, int32) bool { t.Error("asked whose open of a copy it is"); return false }
+	copies := 0
+	tr.CopyOpened = func() { copies++ }
+
+	// A reader that probes a flow and opens it again is reported again.
+	ring := fanotify.Open{PID: 77, Path: filepath.Join(d, id+".mxl-flow", "channels")}
+	require.False(t, tr.Handle(context.Background(), ring))
+	require.False(t, tr.Handle(context.Background(), ring))
+	require.Equal(t, 2, copies)
+
+	// The mirror goes and the process opens the flow again at once.
+	tr.Ours = nil
+	require.NoError(t, os.WriteFile(mxlv1alpha1.PlaceholderMarker(d, id), nil, 0o644))
+	require.True(t, tr.Handle(context.Background(), ring))
+	<-r.done
+	require.Equal(t, 2, copies)
+}
+
 func TestOwnProcessesRequestNothing(t *testing.T) {
 	d := domainWithPlaceholder(t)
 	r := &recorder{done: make(chan struct{}, 8)}

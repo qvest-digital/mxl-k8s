@@ -63,7 +63,8 @@ without the grace period: at once for a receiver, after a 30s handover
 window for a requestor pod. A reader replaced on the same node opens
 the mirrored copy that is already there, so it never asks for the
 mirror and is never recorded as its requestor; the agent on the target
-node, sweeping every 10s, names a pod whose processes still map the
+node, sweeping every 10s and, on mxlfs, a second after a copy is
+opened, names a pod whose processes still map the
 flow as the new `spec.requestor` inside that window. The window rests
 on that agent: if it is down for more than about 20s while a reader is
 replaced, the mirror is collected under the new reader as before. That
