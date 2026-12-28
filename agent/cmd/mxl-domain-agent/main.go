@@ -161,15 +161,21 @@ func run(args []string) error {
 		}
 		return isOutput
 	}
+	scanner := &observed.Scanner{Domains: func() map[string]string {
+		domainsMu.Lock()
+		doms := current
+		domainsMu.Unlock()
+		return domainDevices(cfg.DomainPath, doms)
+	}}
 	// copyOpened holds one pending sweep, however many opens ask for it.
 	copyOpened := make(chan struct{}, 1)
 	startMxlfs := func(ctx context.Context, dir string, fp *flowpublisher.Publisher) (func(), error) {
 		return runMxlfs(ctx, dir, fp, intentDispatcher, claim, ours(pods, own), func() {
 			select {
 			case copyOpened <- struct{}{}:
-			default:
+			default: // one is pending
 			}
-		})
+		}, readersIn(fp.Domain, intentDispatcher, scanner.ScanProcs))
 	}
 	tracking := domainTracking{
 		Client:          kClient,
@@ -308,12 +314,6 @@ func run(args []string) error {
 		}
 	}
 
-	scanner := &observed.Scanner{Domains: func() map[string]string {
-		domainsMu.Lock()
-		doms := current
-		domainsMu.Unlock()
-		return domainDevices(cfg.DomainPath, doms)
-	}}
 	// One loop for the two sweeps that read flow use, so a tick walks
 	// /proc once, and only when one of them needs it: each scans after
 	// it has found something on the node to decide about. The operator
@@ -321,7 +321,7 @@ func run(args []string) error {
 	// a mirror whose requestor has gone, so the period has to stay well
 	// inside it. A pod that opens a copy late in that wait would be
 	// missed by the period alone, so such an open brings a handover
-	// forward.
+	// forward. One the operator is faster than is found by RunUnfilled.
 	if sets != nil || intentDispatcher != nil {
 		handOver := func(scan func() (map[string][]observed.Use, error)) {
 			if intentDispatcher == nil {
@@ -331,7 +331,12 @@ func run(args []string) error {
 				setupLog.Error(err, "hand mirrors to the pods still reading them")
 			}
 		}
-		go runSweeps(ctx, 10*time.Second, copyOpened, time.Second, func() {
+		// Once at the start, so mirrors created before it are remembered.
+		select {
+		case copyOpened <- struct{}{}:
+		default:
+		}
+		go runSweeps(ctx, 10*time.Second, copyOpened, 200*time.Millisecond, time.Second, func() {
 			scan := sync.OnceValues(scanner.Scan)
 			if sets != nil {
 				inUse := func() (map[mxlv1alpha1.FlowRef]bool, error) {
@@ -503,11 +508,17 @@ func runDispatcher(ctx context.Context, in <-chan fanotify.Event, fp flowLocatio
 }
 
 // runMarkers publishes placeholder marker changes, each flow's apart
-// from the others'.
-func runMarkers(ctx context.Context, in <-chan fanotify.Event, fp mxlfswatch.Locations, l logr.Logger) {
+// from the others', and hands on to unfilled each flow whose marker came.
+func runMarkers(ctx context.Context, in <-chan fanotify.Event, fp mxlfswatch.Locations, unfilled chan<- string, l logr.Logger) {
 	keyed.Run(ctx, in, flowEventHandlers, eventName, func(ev fanotify.Event) {
 		if err := mxlfswatch.MarkerChanged(ctx, fp, ev.Name, ev.IsCreate()); err != nil {
 			l.Error(err, "publish placeholder change", "flowID", ev.Name)
+		}
+		if ev.IsCreate() {
+			select {
+			case unfilled <- ev.Name:
+			case <-ctx.Done():
+			}
 		}
 	})
 }
@@ -928,11 +939,12 @@ func serveMetrics(ctx context.Context, addr string, reg *prometheus.Registry) {
 // runSweeps calls sweep every period, and opened once settle has passed
 // since a copy was opened, never both at a time. settle lets the reader
 // map the ring it opened, which is what a sweep sees, and makes one sweep
-// of a burst of opens.
-func runSweeps(ctx context.Context, period time.Duration, copyOpened <-chan struct{}, settle time.Duration, sweep, opened func()) {
+// of a burst of opens. opened is called at most once per spacing.
+func runSweeps(ctx context.Context, period time.Duration, copyOpened <-chan struct{}, settle, spacing time.Duration, sweep, opened func()) {
 	t := time.NewTicker(period)
 	defer t.Stop()
 	var settled <-chan time.Time
+	var last time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -941,10 +953,11 @@ func runSweeps(ctx context.Context, period time.Duration, copyOpened <-chan stru
 			sweep()
 		case <-copyOpened:
 			if settled == nil {
-				settled = time.After(settle)
+				settled = time.After(max(settle, spacing-time.Since(last)))
 			}
 		case <-settled:
 			settled = nil
+			last = time.Now()
 			opened()
 		}
 	}
@@ -981,6 +994,22 @@ func flowsInUse(ctx context.Context, c client.Client, node string, own func(*cor
 	return out, nil
 }
 
+// readersIn is a Trigger's Readers for the flows of domain.
+func readersIn(domain string, d *intent.Dispatcher, scan func() ([]observed.ProcUse, error)) func(ctx context.Context, ids []string) (map[string]int32, error) {
+	return func(ctx context.Context, ids []string) (map[string]int32, error) {
+		refs := make([]mxlv1alpha1.FlowRef, len(ids))
+		for i, id := range ids {
+			refs[i] = mxlv1alpha1.FlowRef{Domain: domain, ID: id}
+		}
+		reading, err := d.StillReading(ctx, refs, scan)
+		out := make(map[string]int32, len(reading))
+		for ref, pid := range reading {
+			out[ref.ID] = pid
+		}
+		return out, err
+	}
+}
+
 // runMxlfs starts what a domain on mxlfs needs beyond fanotify on the
 // domain directory: a mirror for every placeholder a pod opens, one for
 // every flow a path walk waits for, and a publish for every placeholder
@@ -990,7 +1019,8 @@ func flowsInUse(ctx context.Context, c client.Client, node string, own func(*cor
 // waits for all of it to end once ctx has.
 func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 	d *intent.Dispatcher, claim func(context.Context, string) bool,
-	ours func(ctx context.Context, pid int32) bool, copyOpened func()) (func(), error) {
+	ours func(ctx context.Context, pid int32) bool, copyOpened func(),
+	readers func(ctx context.Context, ids []string) (map[string]int32, error)) (func(), error) {
 
 	l := ctrl.Log.WithName("mxlfs").WithValues("domain", domain)
 	markers, err := mxlfswatch.MarkerDir(domain)
@@ -1005,7 +1035,7 @@ func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 		w.Close()
 		return nil, fmt.Errorf("fanotify mark %s: %w", markers, err)
 	}
-	trigger := &mxlfswatch.Trigger{Dispatcher: d, Ours: ours, CopyOpened: copyOpened, Log: l}
+	trigger := &mxlfswatch.Trigger{Dispatcher: d, Ours: ours, CopyOpened: copyOpened, Readers: readers, Log: l}
 	opens, err := trigger.Watch(domain)
 	if err != nil {
 		w.Close()
@@ -1020,7 +1050,8 @@ func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 
 	events := make(chan fanotify.Event, 32)
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
+	unfilled := make(chan string, 32)
 	go func() {
 		defer wg.Done()
 		if err := opens.Run(ctx); err != nil && ctx.Err() == nil {
@@ -1040,7 +1071,8 @@ func runMxlfs(ctx context.Context, domain string, fp *flowpublisher.Publisher,
 			l.Error(err, "placeholder marker watcher exited")
 		}
 	}()
-	go func() { defer wg.Done(); runMarkers(ctx, events, fp, l) }()
+	go func() { defer wg.Done(); runMarkers(ctx, events, fp, unfilled, l) }()
+	go func() { defer wg.Done(); trigger.RunUnfilled(ctx, unfilled) }()
 	go func() { defer wg.Done(); fp.RunTakeoverWatch(ctx, flowpublisher.TakeoverInterval) }()
 	l.Info("watching mxlfs placeholders")
 	return wg.Wait, nil

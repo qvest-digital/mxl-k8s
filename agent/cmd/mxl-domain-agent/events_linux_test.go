@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
@@ -63,7 +64,7 @@ func TestASlowFlowDoesNotHoldAnothersEvents(t *testing.T) {
 		},
 		"placeholder markers": {
 			run: func(ctx context.Context, in <-chan fanotify.Event, fp blockingLocations) {
-				runMarkers(ctx, in, fp, logr.Discard())
+				runMarkers(ctx, in, fp, nil, logr.Discard())
 			},
 			mask:  fanotify.MaskDelete,
 			a:     "a",
@@ -102,4 +103,21 @@ func TestASlowFlowDoesNotHoldAnothersEvents(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A marker that comes back is a copy whose mirror went, perhaps under a
+// reader; one that goes is a placeholder being filled.
+func TestRunMarkers_HandsOnTheFlowsWhoseMarkerCame(t *testing.T) {
+	in := make(chan fanotify.Event, 2)
+	in <- fanotify.Event{Mask: fanotify.MaskDelete, Name: "filled"}
+	in <- fanotify.Event{Mask: fanotify.MaskCreate, Name: "unfilled"}
+	close(in)
+	unfilled := make(chan string, 2)
+	runMarkers(t.Context(), in, blockingLocations{published: make(chan string, 2)}, unfilled, logr.Discard())
+	close(unfilled)
+	var got []string
+	for id := range unfilled {
+		got = append(got, id)
+	}
+	assert.Equal(t, []string{"unfilled"}, got)
 }

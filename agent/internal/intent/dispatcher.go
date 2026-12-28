@@ -116,6 +116,11 @@ type Dispatcher struct {
 	// mirror exists.
 	limitMu sync.Mutex
 	bursts  map[types.UID]*burst
+
+	// onDemand holds the on-demand mirrors onto this node by name, and
+	// when each was last listed; see StillReading.
+	onDemandMu sync.Mutex
+	onDemand   map[string]time.Time
 }
 
 // burst is one pod's mirrors created on demand inside the burst window,

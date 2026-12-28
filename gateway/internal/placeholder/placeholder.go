@@ -108,6 +108,59 @@ func (m *Manager) filling(domain, id string) bool {
 	return m.fills[keyOf(domain, id)] > 0
 }
 
+// fillingAny reports whether a target here fills flow id in any domain.
+func (m *Manager) fillingAny(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.fills {
+		if k.id == strings.ToLower(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// unheld returns the ids of the flows a target here fills that no
+// placeholder is held for.
+func (m *Manager) unheld() map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	held := map[fillKey]bool{}
+	for _, e := range m.held {
+		held[keyOf(e.domain, e.id)] = true
+	}
+	ids := map[string]bool{}
+	for k := range m.fills {
+		if !held[k] {
+			ids[k.id] = true
+		}
+	}
+	return ids
+}
+
+// holdUnheld holds the copies targets here fill that are not held yet.
+// The location such a copy publishes can precede this gateway, so no
+// change of its MxlFlow need come to do it.
+func (m *Manager) holdUnheld(ctx context.Context, l logr.Logger) {
+	ids := m.unheld()
+	if len(ids) == 0 {
+		return
+	}
+	var flows mxlv1alpha1.MxlFlowList
+	if err := m.Client.List(ctx, &flows); err != nil {
+		l.Error(err, "list MxlFlows to hold filled copies")
+		return
+	}
+	for _, f := range flows.Items {
+		if !ids[strings.ToLower(f.Spec.ID)] {
+			continue
+		}
+		if _, err := m.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: f.Name}}); err != nil {
+			l.Error(err, "hold filled copy", "flow", f.Name)
+		}
+	}
+}
+
 type entry struct {
 	domain string // directory
 	id     string
@@ -271,7 +324,7 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 			retired = MarkerPath(old.domain, old.id)
 		}
 	}
-	if m.hasLocation(&flow) || len(flow.Spec.Definition.Raw) == 0 || !hasOrigin(&flow) {
+	if m.hasLocation(&flow) && !m.fillingAny(flow.Spec.ID) || len(flow.Spec.Definition.Raw) == 0 || !hasOrigin(&flow) {
 		return reconcile.Result{}, nil
 	}
 
@@ -287,10 +340,18 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 
 	// A flow a target here already fills is a copy, not absent: the
 	// location it publishes can lag the target by however long the
-	// agent takes. A placeholder held now would put its marker on the
-	// copy, which the agent and the exporter then take for no copy at
-	// all, for as long as the mirror lives.
+	// agent takes. It is held as one, without a marker: the agent and the
+	// exporter would take a marked copy for no copy at all, for as long
+	// as the mirror lives.
 	if m.filling(domain, e.id) {
+		err := m.holdFilled(l, h, req.Name, e, &flow)
+		// hold settled the marker of one that is held.
+		if e.writer != nil && retired == MarkerPath(domain, e.id) {
+			retired = ""
+		}
+		return reconcile.Result{}, err
+	}
+	if m.hasLocation(&flow) {
 		return reconcile.Result{}, nil
 	}
 
@@ -381,12 +442,64 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 	}
 	e.writer, e.cfg = w, w.Config()
 	m.give(l, e, &flow)
+	filled = m.hold(req.Name, e)
+	if retired == MarkerPath(domain, e.id) {
+		retired = ""
+	}
+	l.Info("holding placeholder", "domain", domain, "created", created, "filled", filled)
+	return reconcile.Result{}, nil
+}
 
+// holdFilled holds the copy a target here fills as the placeholder it
+// becomes once its mirror goes. A target that filled the flow before any
+// placeholder was held, as those of a gateway that has just started do,
+// is otherwise its only writer: libmxl then removes the ring with it, and
+// a reader left on the ring cannot be served by a later mirror.
+func (m *Manager) holdFilled(l logr.Logger, h Handles, name string, e *entry, flow *mxlv1alpha1.MxlFlow) error {
+	if listed, err := mxlfs.Listed(e.domain, e.id+".mxl-flow"); err != nil || !listed {
+		return err
+	}
+	// One of another geometry or owner is the target's to replace.
+	def, err := ReadDefinition(filepath.Dir(m.dataPath(e)))
+	if err != nil || !SameGeometry(def, flow.Spec.Definition.Raw) {
+		return err
+	}
+	if foreign, err := Foreign(e.domain, e.id, OwnerOf(flow)); errors.Is(err, errLocalWriter) || foreign {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	inst := h.MXL()
+	if inst == nil {
+		return errors.New("mxl instance closed")
+	}
+	// For the marker the copy gets once its mirror goes.
+	if err := os.MkdirAll(filepath.Join(e.domain, MarkerDir), 0o755); err != nil {
+		return err
+	}
+	if _, err := TakeBack(e.domain, e.id, OwnerOf(flow)); errors.Is(err, errLocalWriter) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	defer m.give(l, e, flow)
+	w, created, err := inst.NewWriterOpts(string(flow.Spec.Definition.Raw), HintsOf(flow).Options())
+	if err != nil {
+		return fmt.Errorf("hold filled copy: %w", err)
+	}
+	e.writer, e.cfg = w, w.Config()
+	l.Info("holding a mirror's copy", "domain", e.domain, "created", created, "filled", m.hold(name, e))
+	return nil
+}
+
+// hold records e as held and reports whether a target fills it.
+func (m *Manager) hold(name string, e *entry) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.held == nil {
 		m.held = make(map[string]*entry)
 	}
-	m.held[req.Name] = e
+	m.held[name] = e
 	// A target that filled the flow while this placeholder was being
 	// created found none to mark filled, and removed the marker or found
 	// it not written yet; one whose fill also ended found none to mark
@@ -395,19 +508,13 @@ func (m *Manager) Reconcile(ctx context.Context, req reconcile.Request) (reconci
 	// and the file. The I/O under the lock is one file in the marker
 	// directory, never a lookup of a flow name, so nothing in it waits on
 	// mxlfs.
-	filled = m.fills[keyOf(domain, e.id)] > 0
-	e.filled = filled
-	if filled {
-		_ = os.Remove(MarkerPath(domain, e.id))
+	e.filled = m.fills[keyOf(e.domain, e.id)] > 0
+	if e.filled {
+		_ = os.Remove(MarkerPath(e.domain, e.id))
 	} else {
-		_ = os.WriteFile(MarkerPath(domain, e.id), nil, 0o644)
+		_ = os.WriteFile(MarkerPath(e.domain, e.id), nil, 0o644)
 	}
-	m.mu.Unlock()
-	if retired == MarkerPath(domain, e.id) {
-		retired = ""
-	}
-	l.Info("holding placeholder", "domain", domain, "created", created, "filled", filled)
-	return reconcile.Result{}, nil
+	return e.filled
 }
 
 // DomainOpened is called with every domain the gateway opens. A
@@ -701,7 +808,8 @@ func (m *Manager) period() time.Duration {
 // was opened since the last, then gives every placeholder up. Each
 // pass also reconciles every held placeholder again: one a mirror
 // released is retired then if its flow lost its Origin or changed
-// geometry while the mirror held it.
+// geometry while the mirror held it. A copy a target fills that is not
+// held yet is held then too; see holdFilled.
 func (m *Manager) Start(ctx context.Context) error {
 	l := log.FromContext(ctx).WithName("placeholder")
 	t := time.NewTicker(m.period())
@@ -717,6 +825,7 @@ func (m *Manager) Start(ctx context.Context) error {
 				m.sweep(ctx, l)
 			}
 			m.CheckLocalWriters(l)
+			m.holdUnheld(ctx, l)
 			for _, name := range m.Held() {
 				if _, err := m.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: name}}); err != nil {
 					l.Error(err, "reconcile held placeholder", "flow", name)

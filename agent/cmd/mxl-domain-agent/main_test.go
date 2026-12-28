@@ -15,7 +15,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -356,7 +358,7 @@ func TestRunMxlfsFailsOnADirectoryThatIsNoMxlfs(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
 	dir := t.TempDir()
 
-	wait, err := runMxlfs(ctx, dir, &flowpublisher.Publisher{Client: c, DomainPath: dir}, nil, nil, nil, nil)
+	wait, err := runMxlfs(ctx, dir, &flowpublisher.Publisher{Client: c, DomainPath: dir}, nil, nil, nil, nil, nil)
 	require.Error(t, err)
 	assert.Nil(t, wait)
 }
@@ -447,7 +449,7 @@ func TestRunSweeps_OpenedCopyIsSweptBeforeTheNextPeriod(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			runSweeps(ctx, 10*time.Second, opens, time.Second,
+			runSweeps(ctx, 10*time.Second, opens, 200*time.Millisecond, time.Second,
 				func() { sweeps = append(sweeps, time.Since(start)) },
 				func() { opened = append(opened, time.Since(start)) })
 		}()
@@ -455,14 +457,45 @@ func TestRunSweeps_OpenedCopyIsSweptBeforeTheNextPeriod(t *testing.T) {
 		time.Sleep(10500 * time.Millisecond)
 		opens <- struct{}{}
 		time.Sleep(500 * time.Millisecond)
-		opens <- struct{}{} // the same burst: no second sweep
-		time.Sleep(4 * time.Second)
+		opens <- struct{}{} // within a second of the last sweep: held back
+		time.Sleep(100 * time.Millisecond)
+		opens <- struct{}{} // the same burst: no sweep of its own
+		time.Sleep(3900 * time.Millisecond)
 		opens <- struct{}{} // a later open gets its own
 		time.Sleep(6 * time.Second)
 		cancel()
 		<-done
 
 		assert.Equal(t, []time.Duration{10 * time.Second, 20 * time.Second}, sweeps)
-		assert.Equal(t, []time.Duration{11500 * time.Millisecond, 16 * time.Second}, opened)
+		assert.Equal(t, []time.Duration{10700 * time.Millisecond, 11700 * time.Millisecond, 15200 * time.Millisecond}, opened)
 	})
+}
+
+// The reader of a domain other than the primary one is found under that
+// domain's name, on the mirror named for it.
+func TestReadersIn_NamedDomain(t *testing.T) {
+	const id = "5fbec3b1-1b0f-417d-9059-8b94a47197ed"
+	s := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(s))
+	require.NoError(t, mxlv1alpha1.AddToScheme(s))
+	m := &mxlv1alpha1.MxlFlowMirror{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "p", Name: mxlv1alpha1.MirrorNameFor(mxlv1alpha1.FlowRef{Domain: "studio", ID: id}, "n1"),
+		Labels: map[string]string{mxlv1alpha1.LabelCreatedByIntent: "n1"},
+	}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "p", Name: "engine", UID: "u1"}, Spec: corev1.PodSpec{NodeName: "n1"}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(m, pod).
+		WithIndex(&corev1.Pod{}, "spec.nodeName", func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).Build()
+	d := &intent.Dispatcher{Client: c, NodeName: "n1"}
+	require.NoError(t, d.HandOver(t.Context(), func() (map[string][]observed.Use, error) { return nil, nil }))
+	require.NoError(t, c.Delete(t.Context(), m))
+	scan := func() ([]observed.ProcUse, error) {
+		return []observed.ProcUse{{PID: 7, Pod: "u1", Domain: "studio", FlowID: id, Direction: observed.Input, Ring: true}}, nil
+	}
+
+	got, err := readersIn("studio", d, scan)(t.Context(), []string{id})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int32{id: 7}, got)
+	got, err = readersIn("", d, scan)(t.Context(), []string{id})
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }

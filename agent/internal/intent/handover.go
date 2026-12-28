@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,13 +43,11 @@ import (
 // Only mirrors whose requestor UID label says it does not map the flow
 // are read in full.
 func (d *Dispatcher) HandOver(ctx context.Context, scan func() (map[string][]observed.Use, error)) error {
-	var mirrors metav1.PartialObjectMetadataList
-	mirrors.SetGroupVersionKind(mxlv1alpha1.GroupVersion.WithKind("MxlFlowMirrorList"))
-	if err := d.Client.List(ctx, &mirrors,
-		client.MatchingLabels{mxlv1alpha1.LabelCreatedByIntent: d.NodeName}); err != nil {
-		return fmt.Errorf("list on-demand mirrors: %w", err)
+	mirrors, err := d.onDemandMirrors(ctx)
+	if err != nil {
+		return err
 	}
-	if !slices.ContainsFunc(mirrors.Items, func(m metav1.PartialObjectMetadata) bool {
+	if !slices.ContainsFunc(mirrors, func(m metav1.PartialObjectMetadata) bool {
 		return m.DeletionTimestamp.IsZero()
 	}) {
 		return nil
@@ -70,7 +70,7 @@ func (d *Dispatcher) HandOver(ctx context.Context, scan func() (map[string][]obs
 
 	var pods []corev1.Pod
 	var errs []error
-	for _, meta := range mirrors.Items {
+	for _, meta := range mirrors {
 		uids := readers[meta.Name]
 		if len(uids) == 0 || !meta.DeletionTimestamp.IsZero() ||
 			slices.Contains(uids, meta.Labels[mxlv1alpha1.LabelRequestorPodUID]) {
@@ -113,8 +113,7 @@ func (d *Dispatcher) reader(namespace string, uids []string, pods []corev1.Pod) 
 	var best *corev1.Pod
 	for i := range pods {
 		p := &pods[i]
-		if !slices.Contains(uids, string(p.UID)) || !p.DeletionTimestamp.IsZero() ||
-			p.Spec.NodeName != d.NodeName || (d.Own != nil && d.Own(p)) {
+		if !slices.Contains(uids, string(p.UID)) || !d.consumer(p) {
 			continue
 		}
 		if best == nil || before(namespace, p, best) {
@@ -122,6 +121,118 @@ func (d *Dispatcher) reader(namespace string, uids []string, pods []corev1.Pod) 
 		}
 	}
 	return best
+}
+
+// consumer reports whether p runs on this node, is not going away and is
+// not mxl-k8s's own.
+func (d *Dispatcher) consumer(p *corev1.Pod) bool {
+	return p.DeletionTimestamp.IsZero() && p.Spec.NodeName == d.NodeName && (d.Own == nil || !d.Own(p))
+}
+
+// onDemandMemory is how long an on-demand mirror is remembered after it
+// was last listed. It has to outlast the gateway's teardown.
+const onDemandMemory = 5 * time.Minute
+
+// noteOnDemand remembers mirrors as created on demand. The periodic sweep
+// lists each many times before the operator collects it, unless the agent
+// starts as it does.
+func (d *Dispatcher) noteOnDemand(mirrors []metav1.PartialObjectMetadata) {
+	now := d.now()
+	d.onDemandMu.Lock()
+	defer d.onDemandMu.Unlock()
+	if d.onDemand == nil {
+		d.onDemand = map[string]time.Time{}
+	}
+	for name, at := range d.onDemand {
+		if now.Sub(at) > onDemandMemory {
+			delete(d.onDemand, name)
+		}
+	}
+	for _, m := range mirrors {
+		d.onDemand[m.Name] = now
+	}
+}
+
+// StillReading returns, for each of refs whose mirror was created on
+// demand and is gone, a process that reads its ring, of the pod HandOver
+// would name. A reader that opened the copy too late for HandOver to name
+// it before the operator collected the mirror is found here. One is
+// enough: the mirror it asks for fills the ring for all, and readers in
+// other namespaces asking too would each get one. A flow not remembered
+// as mirrored on demand is left out: removing the mirror a receiver or a
+// redundancy set declared is a decision about its readers.
+//
+// scan is called only when one of refs qualifies.
+func (d *Dispatcher) StillReading(ctx context.Context, refs []mxlv1alpha1.FlowRef,
+	scan func() ([]observed.ProcUse, error)) (map[mxlv1alpha1.FlowRef]int32, error) {
+	wanted := map[mxlv1alpha1.FlowRef]bool{}
+	d.onDemandMu.Lock()
+	for _, ref := range refs {
+		if _, ok := d.onDemand[mxlv1alpha1.MirrorNameFor(ref, d.NodeName)]; ok {
+			wanted[ref] = true
+		}
+	}
+	d.onDemandMu.Unlock()
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	// The gateway also lets go of a copy to open it anew, with its mirror
+	// in place.
+	mirrors, err := d.onDemandMirrors(ctx)
+	if err != nil {
+		return nil, err
+	}
+	live := map[string]bool{}
+	for _, m := range mirrors {
+		live[m.Name] = live[m.Name] || m.DeletionTimestamp.IsZero()
+	}
+	maps.DeleteFunc(wanted, func(ref mxlv1alpha1.FlowRef, _ bool) bool {
+		return live[mxlv1alpha1.MirrorNameFor(ref, d.NodeName)]
+	})
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	procs, err := scan()
+	if err != nil {
+		return nil, fmt.Errorf("scan flow use: %w", err)
+	}
+	readers := map[mxlv1alpha1.FlowRef]map[string]int32{} // pod UID -> a process of it
+	for _, p := range procs {
+		ref := mxlv1alpha1.FlowRef{Domain: p.Domain, ID: p.FlowID}
+		if p.Ring && p.Direction == observed.Input && wanted[ref] {
+			if readers[ref] == nil {
+				readers[ref] = map[string]int32{}
+			}
+			readers[ref][p.Pod] = int32(p.PID)
+		}
+	}
+	if len(readers) == 0 {
+		return nil, nil
+	}
+	var pods corev1.PodList
+	if err := d.Client.List(ctx, &pods, client.MatchingFields{"spec.nodeName": d.NodeName}); err != nil {
+		return nil, fmt.Errorf("list pods: %w", err)
+	}
+	out := map[mxlv1alpha1.FlowRef]int32{}
+	for ref, pids := range readers {
+		if pod := d.reader("", slices.Collect(maps.Keys(pids)), pods.Items); pod != nil {
+			out[ref] = pids[string(pod.UID)]
+		}
+	}
+	return out, nil
+}
+
+// onDemandMirrors lists the mirrors created on demand onto this node and
+// remembers them; see StillReading.
+func (d *Dispatcher) onDemandMirrors(ctx context.Context) ([]metav1.PartialObjectMetadata, error) {
+	var mirrors metav1.PartialObjectMetadataList
+	mirrors.SetGroupVersionKind(mxlv1alpha1.GroupVersion.WithKind("MxlFlowMirrorList"))
+	if err := d.Client.List(ctx, &mirrors,
+		client.MatchingLabels{mxlv1alpha1.LabelCreatedByIntent: d.NodeName}); err != nil {
+		return nil, fmt.Errorf("list on-demand mirrors: %w", err)
+	}
+	d.noteOnDemand(mirrors.Items)
+	return mirrors.Items, nil
 }
 
 func before(namespace string, a, b *corev1.Pod) bool {
