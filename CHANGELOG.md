@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.79](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.78...v1.1.0-rc.79) (2026-12-28)
+
+
+### Bug Fixes
+
+* **mirror:** serve a reader whose mirror went again ([#560](https://github.com/qvest-digital/mxl-k8s/issues/560)) ([02ddbda](https://github.com/qvest-digital/mxl-k8s/commit/02ddbdac4dc45296260706bbf845534776d35e48))
+
 ## [1.1.0-rc.78](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.77...v1.1.0-rc.78) (2026-12-28)
 
 
