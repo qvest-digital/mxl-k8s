@@ -412,15 +412,15 @@ func backlogWindow(readable uint64) uint64 { return readable - readable/16 }
 // has nothing new, and sending its ring again on every connect would make a
 // stalled mirror look alive. The first batch then starts at producerFrom,
 // the head the flow's producer started from as far as known, or as far
-// back as is safe to read: connecting takes 150 ms and more per target,
-// one target after the other, and what the producer wrote meanwhile is
-// still in the ring.
+// back as is safe to read, asked for once the head has moved: connecting
+// takes 150 ms and more per target, one target after the other, and what
+// the producer wrote meanwhile is still in the ring.
 func runSampleTransferLoop(
 	ctx context.Context,
 	done chan struct{},
 	flowID string,
 	probeRuntime RuntimeProbe,
-	producerFrom uint64,
+	producerFrom func() uint64,
 	transferSamples SampleTransferFunc,
 	makeProgress, pollProgress ProgressFunc,
 	xferBatch uint64,
@@ -462,7 +462,11 @@ func runSampleTransferLoop(
 		tracker.recordHead(head, time.Now())
 		if !moved && head >= head0+xferBatch {
 			moved = true
-			lastSent = min(head0, max(producerFrom, head-min(head, backlogWindow(agedOut))))
+			latest := head0
+			if head0 == 0 { // the ring had no samples yet
+				latest = head
+			}
+			lastSent = min(latest, max(producerFrom(), head-min(head, backlogWindow(agedOut))))
 		}
 		if head != seen {
 			seen, seenAt = head, time.Now()

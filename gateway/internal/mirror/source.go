@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -270,9 +271,14 @@ type sharedSource struct {
 	// zero for a continuous flow's default.
 	interval, poll time.Duration
 
+	// reader keeps the ring cfg was read from open while the source is in
+	// r.shared, so libmxl hands every mirror's link the same ring; see
+	// acquireReader. Nil on a source the opener opened none for.
+	reader *mxl.Reader
+
 	// producerFrom is where a continuous flow's transfer loops start at
-	// the earliest; see producerStart.
-	producerFrom uint64
+	// the earliest; see producerStart. Zero when the ring had no samples.
+	producerFrom atomic.Uint64
 
 	// mirrors is the attached set, written under the reconciler's mutex.
 	mirrors map[types.NamespacedName]*sourceEntry
@@ -284,11 +290,14 @@ type sharedSource struct {
 	// lastObservedOriginAt the MxlFlow status.locations entry's
 	// AppearedAt timestamp for r.NodeName at that moment. A subsequent
 	// reconcile that sees a newer timestamp tears the reader down and
-	// reopens it so the gateway tails the freshly rebound writer. May be
+	// reopens it so the gateway tails the freshly rebound writer, unless
+	// the reader is on that writer's ring already; keptFor is the newest
+	// timestamp it was kept for. lastObservedOriginAt may be
 	// nil (the location carried no AppearedAt at open time); see
 	// originRotated for how that case is handled.
 	openedAt             time.Time
 	lastObservedOriginAt atomic.Pointer[time.Time]
+	keptFor              atomic.Pointer[time.Time]
 
 	// rebuilding is set by the reader-stall watchdog before it hands
 	// the source to the reopen goroutine, so a second flusher tick --
@@ -691,7 +700,13 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// Judged against the shared source rather than against this
 	// mirror's entry: the other mirrors' readers were opened before the
 	// rotation and would otherwise stay on the dead ring.
-	if shared != nil && originRotated(shared.lastObservedOriginAt.Load(), originAt, shared.openedAt) {
+	//
+	// A producer's ring is there before the agent has published its
+	// origin, so the readers can be on it already, and are then kept.
+	// lastObservedOriginAt stays: a timestamp has whole seconds, so the
+	// next ring's can be the same.
+	if shared != nil && originRotated(shared.lastObservedOriginAt.Load(), originAt, shared.openedAt) &&
+		!shared.keepFor(*originAt) {
 		l.Info("flow origin rotated, reopening reader")
 		for _, k := range r.closeSharedSource(shared) {
 			if k != req.NamespacedName {
@@ -953,10 +968,12 @@ func (r *SourceReconciler) openShared(skey sourceKey, originAt *time.Time) (s *s
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if dup := r.shared[skey]; dup != nil {
+		s.closeReader()
 		dup.attaching++
 		return dup, false, nil
 	}
 	if f := r.readers[skey.ref()]; f != nil && f.idle != nil {
+		s.closeReader()
 		return nil, false, errFlowDraining
 	}
 	s.attaching++
@@ -1040,6 +1057,7 @@ func (r *SourceReconciler) releaseReader(ref mxlv1alpha1.FlowRef) {
 // openShared. Callers hold the reconciler mutex.
 func (r *SourceReconciler) dropShared(s *sharedSource) {
 	delete(r.shared, s.key)
+	s.closeReader()
 	for k := range r.shared {
 		if k.ref() == s.key.ref() {
 			return
@@ -1192,6 +1210,44 @@ func originRotated(baseline, observed *time.Time, openedAt time.Time) bool {
 	return !observed.Before(openedAt.Truncate(time.Second))
 }
 
+func (s *sharedSource) closeReader() {
+	if s.reader != nil {
+		_ = s.reader.Close()
+	}
+}
+
+// onCurrentRing reports whether the source's reader, and with it every
+// link's, is on the ring now in the flow's directory. False whenever that
+// is not certain: a reader left on a replaced ring stays there, one
+// reopened needlessly costs a pause. libmxl compares the two when it is
+// asked for an index the ring does not hold yet.
+func (s *sharedSource) onCurrentRing() bool {
+	if s.reader == nil || requireListed(s.handles.DomainPath(), s.key.flowID) != nil {
+		return false
+	}
+	var err error
+	if s.continuous {
+		_, err = s.reader.GetSamplesNonBlocking(math.MaxUint64, 1)
+	} else {
+		_, err = s.reader.GetGrainNonBlocking(math.MaxUint64)
+	}
+	return errors.Is(err, mxl.ErrOutOfRangeEarly)
+}
+
+// keepFor reports whether the source stays as it is for a producer that
+// appeared at originAt. That producer may have taken over the ring of one
+// that died, whose samples a mirror attached later must not send.
+func (s *sharedSource) keepFor(originAt time.Time) bool {
+	if !s.onCurrentRing() {
+		return false
+	}
+	if at := s.keptFor.Load(); s.continuous && (at == nil || !at.Equal(originAt)) {
+		s.keptFor.Store(&originAt)
+		s.producerFrom.Store(s.producerStart(s.reader))
+	}
+	return true
+}
+
 // readsLockTable reports whether the kernel's lock table shows this
 // process the locks of producers in other pods. It leaves out holders in
 // a PID namespace the reader cannot see, and the gateway runs in the
@@ -1293,6 +1349,7 @@ func (o *libmxlOpener) open(key sourceKey) (*sharedSource, error) {
 	}
 	s := &sharedSource{
 		key:        key,
+		reader:     reader,
 		openSteps:  openSteps{reader: time.Since(start)},
 		handles:    handles,
 		cfg:        cfg,
@@ -1310,18 +1367,13 @@ func (o *libmxlOpener) open(key sourceKey) (*sharedSource, error) {
 			_ = reader.Close()
 			return nil, fmt.Errorf("GetMaxReadLengthSamples: %w", err)
 		}
-		s.producerFrom, err = producerStart(reader, s.maxBatch, cfg.Common.GrainRate)
-		if err != nil {
-			ctrl.Log.WithName("mirror-source").Error(err, "producer's first sample not found, starting at the head", "flowID", key.flowID)
-		}
+		s.producerFrom.Store(s.producerStart(reader))
 	} else if hint := cfg.Common.MaxSyncBatchSizeHint; hint < uint32(mxl.GrainValidSlicesAll) {
 		s.sliceBatch = uint16(hint)
 	}
 	if !s.continuous && s.poll <= 0 {
 		s.poll = 2 * time.Millisecond
 	}
-	// The reader only answered for the flow; each mirror opens its own.
-	_ = reader.Close()
 	return s, nil
 }
 
@@ -1385,7 +1437,13 @@ func (o *libmxlOpener) attach(s *sharedSource, targetInfoStr string, e *sourceEn
 		rate := s.cfg.Common.GrainRate
 		untilIndex := func(index uint64) time.Duration { return time.Duration(mxl.NsUntilIndex(index, rate)) }
 		batch, interval, poll := s.sampleTiming(e.targetSyncHint)
-		go runSampleTransferLoop(ctx, link.done, s.key.flowID, probe, s.producerFrom,
+		from := func() uint64 {
+			if at := s.producerFrom.Load(); at > 0 {
+				return at
+			}
+			return s.producerStart(reader)
+		}
+		go runSampleTransferLoop(ctx, link.done, s.key.flowID, probe, from,
 			newSampleTransfer(reader, initiator, uint64(s.cfg.Continuous.BufferLength)),
 			progress, initiator.MakeProgressNonBlocking, batch, s.maxBatch, untilIndex, poll, interval, tr)
 	} else {
@@ -1447,6 +1505,15 @@ func newSampleTransfer(r *mxl.Reader, in *fabrics.Initiator, bufferLength uint64
 		}
 		return uint64(count) * frameBytes, nil
 	}
+}
+
+// producerStart is producerStart of the source's flow, read through r.
+func (s *sharedSource) producerStart(r *mxl.Reader) uint64 {
+	from, err := producerStart(r, s.maxBatch, s.cfg.Common.GrainRate)
+	if err != nil {
+		ctrl.Log.WithName("mirror-source").Error(err, "producer's first sample not found, starting at the head", "flowID", s.key.flowID)
+	}
+	return from
 }
 
 // producerStart returns the head the producer of an audio flow started
