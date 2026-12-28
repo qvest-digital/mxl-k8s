@@ -84,17 +84,18 @@ func (f *fakeSampleLink) snapshot() ([]sampleXfer, int) {
 // before it.
 const fromHead = math.MaxUint64
 
-// runSampleLoop starts runSampleTransferLoop with a 1 ms poll and
+// runSampleLoop starts runSampleTransferLoop over the ring of a producer
+// whose first sample was at index 0, with a 1 ms poll, and
 // returns a stop function that cancels it and waits for it.
 func runSampleLoop(probe RuntimeProbe, transfer SampleTransferFunc, progress ProgressFunc, xferBatch, window uint64, interval time.Duration, tr progressTracker) (done chan struct{}, stop func()) {
-	return runSampleLoopFrom(fromHead, probe, transfer, progress, xferBatch, window, interval, tr)
+	return runSampleLoopFrom(0, probe, transfer, progress, xferBatch, window, interval, tr)
 }
 
 func runSampleLoopFrom(from uint64, probe RuntimeProbe, transfer SampleTransferFunc, progress ProgressFunc, xferBatch, window uint64, interval time.Duration, tr progressTracker) (done chan struct{}, stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done = make(chan struct{})
 	noWait := func(uint64) time.Duration { return 0 }
-	go runSampleTransferLoop(ctx, done, "flow-audio", probe, from, transfer, progress, progress, xferBatch, window, noWait,
+	go runSampleTransferLoop(ctx, done, "flow-audio", probe, func() uint64 { return from }, transfer, progress, progress, xferBatch, window, noWait,
 		time.Millisecond, interval, tr)
 	return done, func() {
 		cancel()
@@ -120,7 +121,7 @@ func TestRunSampleTransferLoop_SendsFullBatchesWhenDue(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go runSampleTransferLoop(ctx, done, "flow-audio", h.probe, fromHead, link.transferSamples, link.makeProgress, link.makeProgress,
+	go runSampleTransferLoop(ctx, done, "flow-audio", h.probe, func() uint64 { return fromHead }, link.transferSamples, link.makeProgress, link.makeProgress,
 		480, testReadableWindow, untilIndex, time.Millisecond, time.Second, tr)
 	require.Eventually(t, func() bool { got, _ := tr.snapshot(); return len(got) == 1 }, time.Second, time.Millisecond)
 	time.Sleep(10 * time.Millisecond)
@@ -269,7 +270,7 @@ func TestRunSampleTransferLoop_RecordsSkippedSamplesWhenLapped(t *testing.T) {
 	// target's head moved over it".
 	const xferBatch = 480
 	const window = uint64(48000)
-	h := &headScript{heads: []uint64{0, 100000}}
+	h := &headScript{heads: []uint64{480, 100480}}
 	link := &fakeSampleLink{t: t}
 	tr := &recordingTracker{}
 	_, stop := runSampleLoop(h.probe, link.transferSamples, link.makeProgress, xferBatch, window, time.Second, tr)
