@@ -9,7 +9,6 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -23,65 +22,39 @@ import (
 
 // The port gauges show a port's capacity next to its plannable share,
 // and the node's effective ceiling: its own where it sets one.
-func TestGaugesPublishCapacityAndEffectiveCeiling(t *testing.T) {
-	var g gauges
-	a := twoPort("cap-a", "192.0.2.211", "192.0.2.212", 10*gbit)
-	b := twoPort("cap-b", "192.0.2.221", "192.0.2.222", 10*gbit)
+func TestStatusCollectorReportsPortCapacityAndCeiling(t *testing.T) {
+	ctx := context.Background()
+	a := capsObj("cap-a", iface("192.0.2.211", railA, 10*gbit), iface("192.0.2.212", railB, 10*gbit))
+	b := capsObj("cap-b", iface("192.0.2.221", railA, 10*gbit), iface("192.0.2.222", railB, 10*gbit))
 	b.Status.MaxUtilizationPercent = 50
-	nodes := map[string]Node{"cap-a": a, "cap-b": b}
-	g.publish(NewLedger([]Node{a, b}, nil), nodes, defaults)
+	c := fake.NewClientBuilder().WithScheme(statusScheme()).WithObjects(a, b).Build()
+	col := &StatusCollector{Reader: c, Log: logr.Discard(), Settings: defaults}
 
-	require.Equal(t, float64(10*gbit), testutil.ToFloat64(capacityBits.WithLabelValues("cap-a", "192.0.2.211")))
-	require.Equal(t, float64(8*gbit), testutil.ToFloat64(plannableBits.WithLabelValues("cap-a", "192.0.2.211")))
-	require.Equal(t, float64(5*gbit), testutil.ToFloat64(plannableBits.WithLabelValues("cap-b", "192.0.2.221")))
-	require.InDelta(t, 0.8, testutil.ToFloat64(nodeUtilization.WithLabelValues("cap-a")), 1e-9)
-	require.InDelta(t, 0.5, testutil.ToFloat64(nodeUtilization.WithLabelValues("cap-b")), 1e-9, "the node's own ceiling wins")
+	got := collect(t, col)
+	aPort := map[string]string{"node": "cap-a", "port": "192.0.2.211"}
+	bPort := map[string]string{"node": "cap-b", "port": "192.0.2.221"}
+	require.Equal(t, float64(10*gbit), metricValue(t, got, "mxl_operator_port_capacity_bits_per_second", aPort))
+	require.Equal(t, float64(8*gbit), metricValue(t, got, "mxl_operator_port_plannable_bits_per_second", aPort))
+	require.Equal(t, float64(5*gbit), metricValue(t, got, "mxl_operator_port_plannable_bits_per_second", bPort))
+	require.InDelta(t, 0.8, metricValue(t, got, "mxl_operator_node_max_utilization_ratio", map[string]string{"node": "cap-a"}), 1e-9)
+	require.InDelta(t, 0.5, metricValue(t, got, "mxl_operator_node_max_utilization_ratio", map[string]string{"node": "cap-b"}), 1e-9)
 
-	// Capacity going unknown removes both capacity gauges of that port.
-	a = node("cap-a", iface("192.0.2.211", railA, 0), iface("192.0.2.212", railB, 10*gbit))
-	nodes["cap-a"] = a
-	g.publish(NewLedger([]Node{a, b}, nil), nodes, defaults)
-	require.Equal(t, 0, seriesWith(t, capacityBits, "port", "192.0.2.211"))
-	require.Equal(t, 0, seriesWith(t, plannableBits, "port", "192.0.2.211"))
-	require.Equal(t, 1, seriesWith(t, capacityBits, "port", "192.0.2.212"))
-}
-
-// A budget shows its capacity, plannable share and the load of the
-// mirrors placed on the interfaces drawing on it, per direction.
-func TestGaugesPublishBudgetLoad(t *testing.T) {
-	var g gauges
-	budget := mxlv1alpha1.MxlFabricBudget{Name: "host-ingress", Scope: mxlv1alpha1.FabricBudgetHost,
-		Mode: mxlv1alpha1.FabricBudgetIngress, CapacityBitsPerSecond: 20 * gbit}
-	tgt := node("bud-t", iface("192.0.2.231", railA, 25*gbit, "host-ingress"), iface("192.0.2.232", railB, 25*gbit, "host-ingress"))
-	tgt.Status.Budgets = []mxlv1alpha1.MxlFabricBudget{budget}
-	src := twoPort("bud-s", "192.0.2.241", "192.0.2.242", 25*gbit)
-	l := NewLedger([]Node{src, tgt}, []Placed{
-		{SourceNode: "bud-s", TargetNode: "bud-t", Provider: tcp, Placement: place("192.0.2.241", "192.0.2.231"), Demand: 3 * gbit},
-		{SourceNode: "bud-s", TargetNode: "bud-t", Provider: tcp, Placement: place("192.0.2.242", "192.0.2.232"), Demand: 2 * gbit},
-	})
-	g.publish(l, map[string]Node{"bud-s": src, "bud-t": tgt}, defaults)
-
-	labels := []string{"bud-t", "host-ingress", "host", "ingress"}
-	require.Equal(t, float64(20*gbit), testutil.ToFloat64(budgetCapacityBits.WithLabelValues(labels...)))
-	require.Equal(t, float64(16*gbit), testutil.ToFloat64(budgetPlannableBits.WithLabelValues(labels...)))
-	require.Equal(t, float64(5*gbit), testutil.ToFloat64(budgetCommittedBits.WithLabelValues(append(labels, "ingress")...)))
-	require.Equal(t, float64(0), testutil.ToFloat64(budgetCommittedBits.WithLabelValues(append(labels, "egress")...)))
-
-	tgt.Status.Budgets = nil
-	g.publish(l, map[string]Node{"bud-s": src, "bud-t": tgt}, defaults)
-	require.Equal(t, 0, seriesWith(t, budgetCommittedBits, "node", "bud-t"), "a budget no longer reported loses its series")
-}
-
-// seriesWith counts the series of c whose label name has value.
-func seriesWith(t *testing.T, c prometheus.Collector, name, value string) int {
-	t.Helper()
-	n := 0
-	for _, m := range collect(t, c) {
-		if m.labels[name] == value {
-			n++
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(a), a))
+	a.Status.Providers[0].Interfaces[0].CapacityBitsPerSecond = 0
+	a.Status.Providers[0].Interfaces = a.Status.Providers[0].Interfaces[:1]
+	require.NoError(t, c.Update(ctx, a))
+	got = collect(t, col)
+	for _, s := range got {
+		switch s.labels["port"] {
+		case "192.0.2.211":
+			require.NotEqual(t, "mxl_operator_port_capacity_bits_per_second", s.name)
+			require.NotEqual(t, "mxl_operator_port_plannable_bits_per_second", s.name)
+		case "192.0.2.212":
+			t.Fatalf("removed port still has a series: %v", s)
 		}
 	}
-	return n
+	require.Equal(t, 0.0, metricValue(t, got, "mxl_operator_port_committed_bits_per_second",
+		map[string]string{"node": "cap-a", "port": "192.0.2.211", "direction": "egress"}))
 }
 
 type sample struct {
@@ -126,6 +99,93 @@ func placedCond(reason string) []metav1.Condition {
 		LastTransitionTime: metav1.Now()}}
 }
 
+func TestStatusCollectorTracksCommittedPlacements(t *testing.T) {
+	ctx := context.Background()
+	src := capsObj("src", mxlv1alpha1.MxlFabricInterface{Address: "192.0.2.1", Device: "eth1"})
+	tgt := capsObj("tgt", iface("198.51.100.1", railA, 25*gbit, "host-ingress"))
+	tgt.Status.Budgets = []mxlv1alpha1.MxlFabricBudget{{
+		Name: "host-ingress", Scope: mxlv1alpha1.FabricBudgetHost, Mode: mxlv1alpha1.FabricBudgetIngress,
+		CapacityBitsPerSecond: 20 * gbit,
+	}}
+	m := mirrorCreatedAt(1, time.Now())
+	m.Finalizers = []string{"test.example/hold"}
+	c := fake.NewClientBuilder().WithScheme(statusScheme()).WithStatusSubresource(m).WithObjects(src, tgt, m).Build()
+	col := &StatusCollector{Reader: c, Log: logr.Discard(), Settings: defaults}
+
+	checkLoad := func(bitsPerSecond int64, mirrors int) {
+		t.Helper()
+		got := collect(t, col)
+		for _, labels := range []map[string]string{
+			{"node": "src", "port": "eth1", "direction": "egress"},
+			{"node": "tgt", "port": "198.51.100.1", "direction": "ingress"},
+		} {
+			require.Equal(t, float64(bitsPerSecond), metricValue(t, got, "mxl_operator_port_committed_bits_per_second", labels))
+			require.Equal(t, float64(mirrors), metricValue(t, got, "mxl_operator_port_mirrors", labels))
+		}
+		require.Equal(t, float64(bitsPerSecond), metricValue(t, got, "mxl_operator_budget_committed_bits_per_second",
+			map[string]string{"node": "tgt", "budget": "host-ingress", "direction": "ingress"}))
+	}
+
+	checkLoad(0, 0)
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(m), m))
+	p := place("192.0.2.1", "198.51.100.1")
+	m.Spec.Placement = &p
+	require.NoError(t, c.Update(ctx, m))
+	m.Status.DemandBitsPerSecond = gbit
+	require.NoError(t, c.Status().Update(ctx, m))
+	checkLoad(gbit, 1)
+
+	other := mirrorCreatedAt(2, time.Now())
+	other.Spec.Placement = &p
+	require.NoError(t, c.Create(ctx, other))
+	other.Status.DemandBitsPerSecond = 2 * gbit
+	require.NoError(t, c.Status().Update(ctx, other))
+	checkLoad(3*gbit, 2)
+
+	m.Status.DemandBitsPerSecond = 4 * gbit
+	require.NoError(t, c.Status().Update(ctx, m))
+	checkLoad(6*gbit, 2)
+
+	require.NoError(t, c.Delete(ctx, m))
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(m), m))
+	require.False(t, m.DeletionTimestamp.IsZero())
+	checkLoad(2*gbit, 1)
+	require.NoError(t, c.Delete(ctx, other))
+	checkLoad(0, 0)
+
+	got := collect(t, col)
+	labels := map[string]string{"node": "tgt", "budget": "host-ingress", "scope": "host", "mode": "ingress"}
+	require.Equal(t, float64(20*gbit), metricValue(t, got, "mxl_operator_budget_capacity_bits_per_second", labels))
+	require.Equal(t, float64(16*gbit), metricValue(t, got, "mxl_operator_budget_plannable_bits_per_second", labels))
+	require.Equal(t, 0.0, metricValue(t, got, "mxl_operator_budget_committed_bits_per_second",
+		map[string]string{"node": "tgt", "budget": "host-ingress", "direction": "egress"}))
+
+	require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(tgt), tgt))
+	tgt.Status.Budgets = nil
+	require.NoError(t, c.Update(ctx, tgt))
+	for _, s := range collect(t, col) {
+		require.NotEqual(t, "host-ingress", s.labels["budget"], "removed budget still has a series")
+	}
+}
+
+func metricValue(t *testing.T, samples []sample, name string, labels map[string]string) float64 {
+	t.Helper()
+	for _, s := range samples {
+		if s.name != name {
+			continue
+		}
+		match := true
+		for k, v := range labels {
+			match = match && s.labels[k] == v
+		}
+		if match {
+			return s.value
+		}
+	}
+	t.Fatalf("no %s with %v in %v", name, labels, samples)
+	return 0
+}
+
 func TestStatusCollectorReportsSettingsMirrorsAndSets(t *testing.T) {
 	src := capsObj("src", mxlv1alpha1.MxlFabricInterface{Address: "192.0.2.1", Device: "eth1"},
 		mxlv1alpha1.MxlFabricInterface{Address: "2001:db8::1", Device: "eth1"})
@@ -149,39 +209,22 @@ func TestStatusCollectorReportsSettingsMirrorsAndSets(t *testing.T) {
 
 	close(elected)
 	got := collect(t, col)
-	value := func(name string, labels map[string]string) float64 {
-		t.Helper()
-		for _, s := range got {
-			if s.name != name {
-				continue
-			}
-			match := true
-			for k, v := range labels {
-				match = match && s.labels[k] == v
-			}
-			if match {
-				return s.value
-			}
-		}
-		t.Fatalf("no %s with %v in %v", name, labels, got)
-		return 0
-	}
-	require.InDelta(t, 0.8, value("mxl_operator_placement_max_utilization_ratio", nil), 1e-9)
-	require.InDelta(t, 0.05, value("mxl_operator_placement_protocol_overhead_ratio", nil), 1e-9)
-	require.Equal(t, float64(2*gbit), value("mxl_operator_placement_provisional_demand_bits_per_second", nil))
-	require.Equal(t, 5.0, value("mxl_operator_placement_demand_wait_seconds", nil))
-	require.Equal(t, 1.0, value("mxl_operator_placement_policy_info", map[string]string{"overcommit": "place", "pairing": "prefer-same-subnet"}))
+	require.InDelta(t, 0.8, metricValue(t, got, "mxl_operator_placement_max_utilization_ratio", nil), 1e-9)
+	require.InDelta(t, 0.05, metricValue(t, got, "mxl_operator_placement_protocol_overhead_ratio", nil), 1e-9)
+	require.Equal(t, float64(2*gbit), metricValue(t, got, "mxl_operator_placement_provisional_demand_bits_per_second", nil))
+	require.Equal(t, 5.0, metricValue(t, got, "mxl_operator_placement_demand_wait_seconds", nil))
+	require.Equal(t, 1.0, metricValue(t, got, "mxl_operator_placement_policy_info", map[string]string{"overcommit": "place", "pairing": "prefer-same-subnet"}))
 
-	require.Equal(t, 1.0, value("mxl_operator_mirrors", map[string]string{"phase": "Ready", "placement": "Overcommitted"}))
-	require.Equal(t, 1.0, value("mxl_operator_mirrors", map[string]string{"phase": "None", "placement": "None"}))
-	require.Equal(t, float64(3*gbit), value("mxl_operator_mirror_demand_bits_per_second", map[string]string{"mirror": "m1"}))
+	require.Equal(t, 1.0, metricValue(t, got, "mxl_operator_mirrors", map[string]string{"phase": "Ready", "placement": "Overcommitted"}))
+	require.Equal(t, 1.0, metricValue(t, got, "mxl_operator_mirrors", map[string]string{"phase": "None", "placement": "None"}))
+	require.Equal(t, float64(3*gbit), metricValue(t, got, "mxl_operator_mirror_demand_bits_per_second", map[string]string{"mirror": "m1"}))
 	// The source port is the device both addresses share, the target
 	// port the address its node names no device for.
-	require.Equal(t, 1.0, value("mxl_operator_mirror_placement_info", map[string]string{
+	require.Equal(t, 1.0, metricValue(t, got, "mxl_operator_mirror_placement_info", map[string]string{
 		"mirror": "m1", "source_port": "eth1", "target_port": "198.51.100.1", "placement": "Overcommitted", "phase": "Ready"}))
-	require.Equal(t, 1.0, value("mxl_operator_mirror_placement_info", map[string]string{
+	require.Equal(t, 1.0, metricValue(t, got, "mxl_operator_mirror_placement_info", map[string]string{
 		"mirror": "m2", "source_port": "", "target_port": "", "placement": "None"}))
-	require.Equal(t, 0.0, value("mxl_operator_redundancyset_paths_disjoint", map[string]string{
+	require.Equal(t, 0.0, metricValue(t, got, "mxl_operator_redundancyset_paths_disjoint", map[string]string{
 		"redundancyset": "set", "reason": "SharedTargetInterface"}))
 	for _, s := range got {
 		require.False(t, s.name == "mxl_operator_mirror_demand_bits_per_second" && s.labels["mirror"] == "m2",
@@ -191,8 +234,9 @@ func TestStatusCollectorReportsSettingsMirrorsAndSets(t *testing.T) {
 
 // A failed list reports no mirror series at all, rather than counts of
 // zero that read as no mirrors.
-func TestStatusCollectorOmitsMirrorsWhenTheCacheFails(t *testing.T) {
-	c := fake.NewClientBuilder().WithScheme(statusScheme()).WithInterceptorFuncs(interceptor.Funcs{
+func TestStatusCollectorOmitsMirrorLoadsWhenTheCacheFails(t *testing.T) {
+	caps := capsObj("src", iface("192.0.2.1", railA, 10*gbit))
+	c := fake.NewClientBuilder().WithScheme(statusScheme()).WithObjects(caps).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			if _, ok := list.(*mxlv1alpha1.MxlFlowMirrorList); ok {
 				return errors.New("cache not synced")
@@ -202,5 +246,6 @@ func TestStatusCollectorOmitsMirrorsWhenTheCacheFails(t *testing.T) {
 	col := &StatusCollector{Reader: c, Log: logr.Discard(), Settings: defaults}
 	for _, s := range collect(t, col) {
 		require.False(t, strings.HasPrefix(s.name, "mxl_operator_mirror"), "unexpected %s", s.name)
+		require.False(t, strings.HasPrefix(s.name, "mxl_operator_port"), "unexpected %s", s.name)
 	}
 }

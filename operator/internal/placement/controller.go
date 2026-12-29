@@ -75,8 +75,6 @@ type Reconciler struct {
 	// controller was not running, not how long placement took.
 	started time.Time
 
-	gauges gauges
-
 	mu sync.Mutex
 	// written holds the placements this controller wrote, until the
 	// cache shows them.
@@ -387,13 +385,18 @@ func (r *Reconciler) nodes(ctx context.Context) (map[string]Node, error) {
 	}
 	out := make(map[string]Node, len(caps.Items))
 	for _, c := range caps.Items {
-		name := c.Spec.NodeName
-		if name == "" {
-			name = c.Name
-		}
-		out[name] = Node{Name: name, Status: c.Status}
+		n := nodeFromCapabilities(c)
+		out[n.Name] = n
 	}
 	return out, nil
+}
+
+func nodeFromCapabilities(c mxlv1alpha1.MxlNodeCapabilities) Node {
+	name := c.Spec.NodeName
+	if name == "" {
+		name = c.Name
+	}
+	return Node{Name: name, Status: c.Status}
 }
 
 // ledger charges every placed mirror but self.
@@ -425,13 +428,15 @@ func (r *Reconciler) ledger(ctx context.Context, nodes map[string]Node, self typ
 		if o.Spec.Placement == nil {
 			continue
 		}
-		placed = append(placed, Placed{SourceNode: o.Spec.SourceNode, TargetNode: o.Spec.TargetNode,
-			Provider: o.Spec.Provider, Placement: *o.Spec.Placement, Demand: o.Status.DemandBitsPerSecond})
+		placed = append(placed, placementFromMirror(o))
 	}
 	r.prune(seen)
-	l := NewLedger(list, placed)
-	r.gauges.publish(l, nodes, r.Settings)
-	return l, nil
+	return NewLedger(list, placed), nil
+}
+
+func placementFromMirror(m *mxlv1alpha1.MxlFlowMirror) Placed {
+	return Placed{SourceNode: m.Spec.SourceNode, TargetNode: m.Spec.TargetNode,
+		Provider: m.Spec.Provider, Placement: *m.Spec.Placement, Demand: m.Status.DemandBitsPerSecond}
 }
 
 // placementOf is a mirror's placement as this controller knows it,
