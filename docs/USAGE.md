@@ -412,8 +412,9 @@ selects the libmxl-fabrics provider for the cross-node transfer:
   that share a node.
 - `auto`: let libmxl-fabrics pick a provider at runtime.
 
-Routine CI moves media over `tcp` only. Treat `efa` as
-developer-only until it has been tested.
+Routine CI moves media over `tcp` only. `verbs` is tested
+intensively on-prem, outside CI. Treat `efa` as developer-only until
+it has been tested.
 
 ## See also
 

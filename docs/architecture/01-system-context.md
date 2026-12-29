@@ -92,5 +92,5 @@ node, and then get out of the way of the data path.
 | shm`. The end-to-end demo path under `examples/tcp-demo` exercises
 `tcp`. The `examples/rdma-demo` and [`docs/RDMA.md`](../RDMA.md)
 cover the verbs-provider host setup. Routine CI moves media over
-`tcp` only and does not cover `verbs` or `efa`. Treat `efa` as
-developer-only until it has been tested.
+`tcp` only. `verbs` is tested intensively on-prem, outside CI. Treat
+`efa` as developer-only until it has been tested.
