@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,8 +139,80 @@ func TestRunSampleTransferLoop_StartsWithinTheReadableWindow(t *testing.T) {
 	require.Eventually(t, func() bool { got, _ := tr.snapshot(); return len(got) > 2 }, time.Second, time.Millisecond)
 	stop()
 	posted, _ := link.snapshot()
-	assert.EqualValues(t, 100_480-backlogWindow(window-batch)+batch, posted[0].head)
+	back := backlogWindow(window - batch)
+	assert.Equal(t, sampleXfer{head: 100_480 - back + back%batch, count: int(back % batch)}, posted[0])
 	assert.Zero(t, tr.skippedSnapshot())
+}
+
+// A batch that ends inside a block of the producer's is not complete when
+// it is due. Wherever a loop starts or goes on after skipped samples, its
+// batches end where the producer commits.
+func TestRunSampleTransferLoop_BatchesEndWhereTheProducerCommits(t *testing.T) {
+	const window, batch, block = 10240, 480, 48
+	const readable = window - batch
+	for name, c := range map[string]struct {
+		from  uint64 // the producer's first sample
+		heads []uint64
+		start uint64
+	}{
+		"as far back as can be read":  {1008, []uint64{96_000, 96_480}, 96_480 - backlogWindow(readable)},
+		"first sample inside a block": {95_001, []uint64{96_000, 96_480}, 95_001},
+		"before the first sample":     {95_001, []uint64{0, 96_000, 96_480}, 95_001},
+		"after skipped samples":       {95_040, []uint64{96_000, 96_480, 192_000}, 95_040},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &headScript{heads: c.heads}
+			link := &fakeSampleLink{t: t}
+			tr := &recordingTracker{}
+			_, stop := runSampleLoopFrom(c.from, h.probe, link.transferSamples, link.makeProgress, batch, window, time.Second, tr)
+			last := c.heads[len(c.heads)-1]
+			require.Eventually(t, func() bool {
+				posted, _ := link.snapshot()
+				return len(posted) > 0 && posted[len(posted)-1].head == last
+			}, time.Second, time.Millisecond, "no batch ends at the head")
+			stop()
+			posted, _ := link.snapshot()
+			at := c.start
+			var skipped uint64
+			for _, p := range posted {
+				assert.Zero(t, p.head%block, "a batch ends inside a block, at %d", p.head)
+				skipped += p.head - uint64(p.count) - at
+				at = p.head
+			}
+			assert.Equal(t, tr.skippedSnapshot(), skipped, "samples left out")
+			assert.Equal(t, last == 192_000, skipped > 0)
+		})
+	}
+}
+
+// A loop that fell behind once and whose transfers take half of what a
+// batch spans catches up. Going on at the very edge of the window with
+// less than a batch, it would fall behind again at every transfer.
+func TestRunSampleTransferLoop_SkipsOnceAndCatchesUp(t *testing.T) {
+	const window, batch = 9728, 480 // libmxl's window for 200 ms at 48 kHz
+	var head atomic.Uint64
+	head.Store(96_000)
+	link := &fakeSampleLink{t: t}
+	tr := &recordingTracker{}
+	n := 0
+	transfer := func(end uint64, count int) (uint64, error) {
+		if n++; n == 1 {
+			head.Add(48_000) // the stall
+		} else {
+			head.Add(batch / 2)
+		}
+		return link.transferSamples(end, count)
+	}
+	probe := func() (uint64, error) { return head.Load(), nil }
+	_, stop := runSampleLoopFrom(96_000, probe, transfer, link.makeProgress, batch, window, time.Second, tr)
+	require.Eventually(t, func() bool { return len(tr.headSnapshot()) > 1 }, time.Second, time.Millisecond)
+	head.Add(batch)
+	require.Eventually(t, func() bool {
+		posted, _ := link.snapshot()
+		return len(posted) > 1 && head.Load()-posted[len(posted)-1].head < batch
+	}, time.Second, time.Millisecond, "the loop does not catch up")
+	stop()
+	assert.EqualValues(t, 48_000-19*batch, tr.skippedSnapshot(), "samples skipped more than once")
 }
 
 // A ring that holds samples as far back as it can be read may be one the
