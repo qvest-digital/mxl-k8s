@@ -91,6 +91,6 @@ node, and then get out of the way of the data path.
 `api/v1alpha1/common.go` declares the enum: `auto | tcp | verbs | efa
 | shm`. The end-to-end demo path under `examples/tcp-demo` exercises
 `tcp`. The `examples/rdma-demo` and [`docs/RDMA.md`](../RDMA.md)
-cover the verbs-provider host setup, but those code paths are not
-part of routine CI. Treat anything beyond `tcp` as developer-only
-until it grows tests.
+cover the verbs-provider host setup. Routine CI moves media over
+`tcp` only and does not cover `verbs` or `efa`. Treat `efa` as
+developer-only until it has been tested.
