@@ -163,8 +163,9 @@ func TestRunSampleTransferLoop_SendsTheRestOnceTheProducerStops(t *testing.T) {
 		t.Run(fmt.Sprint(batch), func(t *testing.T) {
 			const interval = 10 * time.Millisecond
 			var head atomic.Uint64
+			head.Store(batch)
 			probe := func() (uint64, error) { return head.Load(), nil }
-			end := 2*batch + 40
+			end := 3*batch + 40
 			var restAt atomic.Pointer[time.Time]
 			link := &fakeSampleLink{t: t, hold: func(e uint64) {
 				if now := time.Now(); e == end {
@@ -177,13 +178,13 @@ func TestRunSampleTransferLoop_SendsTheRestOnceTheProducerStops(t *testing.T) {
 			require.Eventually(t, func() bool { return len(tr.headSnapshot()) > 1 }, time.Second, time.Millisecond)
 			stopped := time.Now()
 			head.Store(end)
-			require.Eventually(t, func() bool { got, _ := tr.snapshot(); return len(got) == 3 }, time.Second, time.Millisecond,
+			require.Eventually(t, func() bool { got, _ := tr.snapshot(); return len(got) == 4 }, time.Second, time.Millisecond,
 				"the samples after the last whole batch are not sent")
 			probes := len(tr.headSnapshot())
 			require.Eventually(t, func() bool { return len(tr.headSnapshot()) > probes+5 }, time.Second, time.Millisecond)
 
 			posted, _ := link.snapshot()
-			assert.Equal(t, []sampleXfer{{batch, int(batch)}, {2 * batch, int(batch)}, {end, 40}}, posted, "sent once, up to the head")
+			assert.Equal(t, []sampleXfer{{batch, int(batch)}, {2 * batch, int(batch)}, {3 * batch, int(batch)}, {end, 40}}, posted, "sent once, up to the head")
 			assert.GreaterOrEqual(t, restAt.Load().Sub(stopped), 2*interval, "a producer still writing gets whole batches")
 		})
 	}

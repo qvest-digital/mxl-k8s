@@ -447,6 +447,11 @@ func runSampleTransferLoop(
 		return
 	}
 	lastSent, moved := head0, false
+	// A producer commits blocks, and the head is the end of one. A batch
+	// that ends inside a block is not complete when it is due, nor is any
+	// after it. Where the loop starts inside a block, first is the size of
+	// a short batch after which whole ones end at the head.
+	var first uint64
 	seen, seenAt := head0, time.Now()
 	tracker.recordHead(head0, time.Now())
 
@@ -467,6 +472,7 @@ func runSampleTransferLoop(
 				latest = head
 			}
 			lastSent = min(latest, max(producerFrom(), head-min(head, backlogWindow(agedOut))))
+			first = (latest - lastSent) % xferBatch
 		}
 		if head != seen {
 			seen, seenAt = head, time.Now()
@@ -484,11 +490,21 @@ func runSampleTransferLoop(
 			l.Info("reader fell behind writer, skipping samples",
 				"fromIndex", lastSent+1, "toIndex", head)
 			tracker.recordAgedOut(time.Now())
-			tracker.recordSkipped(head - agedOut - lastSent)
-			lastSent = head - agedOut
+			// Whole batches behind the head, so that the next ones end at a
+			// block too. A short batch here would free less of the window
+			// than the producer writes during a slow transfer.
+			back := agedOut
+			if back > xferBatch {
+				back -= back % xferBatch
+			}
+			tracker.recordSkipped(head - back - lastSent)
+			lastSent, first = head-back, 0
 		}
 
 		count := min(xferBatch, head-lastSent)
+		if first > 0 {
+			count = min(first, count)
+		}
 		end := lastSent + count
 		bytes, err := transferSamples(end, int(count))
 		switch {
@@ -520,6 +536,6 @@ func runSampleTransferLoop(
 			return
 		}
 		tracker.recordCompleted(end, bytes, late, time.Now())
-		lastSent = end
+		lastSent, first = end, 0
 	}
 }
