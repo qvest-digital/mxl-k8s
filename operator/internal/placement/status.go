@@ -51,13 +51,13 @@ var (
 		[]string{"redundancyset", "reason"}, nil)
 )
 
-// StatusCollector exports the placement settings, and the state of the
-// mirrors and redundancy sets, read from the manager's cache on scrape.
+// StatusCollector exports placement settings alongside metrics for fabric
+// capacity, fabric load, mirrors, and redundancy sets.
 //
-// Read on scrape rather than set from the reconcile, so a mirror that is
-// deleted stops being reported without any bookkeeping. It reports
-// nothing until Elected is closed: every replica's cache holds the same
-// objects, and only the leader's reconciles act on them.
+// Each scrape uses the current placements, including changes and removals
+// already seen by the cache. It reports nothing until Elected is closed:
+// every replica's cache holds the same objects, and only the leader's
+// reconciles act on them.
 type StatusCollector struct {
 	Reader  client.Reader
 	Elected <-chan struct{}
@@ -75,7 +75,9 @@ type StatusCollector struct {
 // Describe implements prometheus.Collector.
 func (c *StatusCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descMaxUtilization, descOverhead, descProvisional, descDemandWait, descPolicy,
-		descMirrors, descMirrorDemand, descMirrorPlacement, descPathsDisjoint} {
+		descMirrors, descMirrorDemand, descMirrorPlacement, descPathsDisjoint,
+		descPortCommittedBits, descPortMirrors, descPortPlannableBits, descPortCapacityBits, descNodeUtilization,
+		descBudgetCapacityBits, descBudgetPlannableBits, descBudgetCommittedBits} {
 		ch <- d
 	}
 }
@@ -111,13 +113,9 @@ func (c *StatusCollector) collectMirrors(ctx context.Context, gauge func(*promet
 		c.Log.Error(err, "list node capabilities")
 		return
 	}
-	status := map[string]mxlv1alpha1.MxlNodeCapabilitiesStatus{}
+	nodes := make([]Node, 0, len(caps.Items))
 	for _, n := range caps.Items {
-		name := n.Spec.NodeName
-		if name == "" {
-			name = n.Name
-		}
-		status[name] = n.Status
+		nodes = append(nodes, nodeFromCapabilities(n))
 	}
 	var mirrors mxlv1alpha1.MxlFlowMirrorList
 	if err := c.Reader.List(ctx, &mirrors, client.UnsafeDisableDeepCopy); err != nil {
@@ -126,6 +124,7 @@ func (c *StatusCollector) collectMirrors(ctx context.Context, gauge func(*promet
 		c.Log.Error(err, "list mirrors")
 		return
 	}
+	ledger := NewLedger(nodes, nil)
 	type state struct{ phase, placement string }
 	counts := map[state]int{}
 	for i := range mirrors.Items {
@@ -146,14 +145,16 @@ func (c *StatusCollector) collectMirrors(ctx context.Context, gauge func(*promet
 		}
 		var srcPort, tgtPort string
 		if p := m.Spec.Placement; p != nil {
-			srcPort = PortOf(status[m.Spec.SourceNode], m.Spec.Provider, p.SourceInterface)
-			tgtPort = PortOf(status[m.Spec.TargetNode], m.Spec.Provider, p.TargetInterface)
+			ledger.Charge(placementFromMirror(m))
+			srcPort = ledger.nodes[m.Spec.SourceNode].port(m.Spec.Provider, p.SourceInterface)
+			tgtPort = ledger.nodes[m.Spec.TargetNode].port(m.Spec.Provider, p.TargetInterface)
 		}
 		gauge(descMirrorPlacement, 1, append(ids, srcPort, tgtPort, s.placement, s.phase)...)
 	}
 	for s, n := range counts {
 		gauge(descMirrors, float64(n), s.phase, s.placement)
 	}
+	c.collectFabric(ledger, gauge)
 }
 
 func (c *StatusCollector) collectSets(ctx context.Context, gauge func(*prometheus.Desc, float64, ...string)) {

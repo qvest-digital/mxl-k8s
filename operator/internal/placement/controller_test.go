@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -198,40 +196,4 @@ func TestWatchPredicatesPassOnlyWhatPlacementReads(t *testing.T) {
 	rate := f.DeepCopy()
 	rate.Status.BitsPerSecond = gbit
 	require.True(t, flowRateChanged().Update(event.UpdateEvent{ObjectOld: f, ObjectNew: rate}))
-}
-
-// A port that goes away loses its series; the others keep theirs
-// throughout, rather than all of them vanishing between a reset and the
-// next set.
-func TestGaugesDeleteOnlyTheSeriesOfPortsGone(t *testing.T) {
-	var g gauges
-	nodes := map[string]Node{"a": twoPort("a", "192.0.2.201", "192.0.2.202", 10*gbit)}
-	l := NewLedger([]Node{nodes["a"]}, []Placed{{SourceNode: "a", TargetNode: "b", Placement: place("192.0.2.201", "x"), Demand: gbit}})
-	g.publish(l, nodes, defaults)
-	require.Equal(t, float64(gbit), testutil.ToFloat64(committedBits.WithLabelValues("a", "192.0.2.201", "egress")))
-
-	nodes["a"] = node("a", iface("192.0.2.201", railA, 10*gbit))
-	g.publish(NewLedger([]Node{nodes["a"]}, nil), nodes, defaults)
-	require.Equal(t, []string{"192.0.2.201"}, portsOf(t, "a"), "the gone port's series is deleted, the other's kept")
-}
-
-// portsOf lists the ports committedBits holds an egress series for on node.
-func portsOf(t *testing.T, node string) []string {
-	t.Helper()
-	ch := make(chan prometheus.Metric, 64)
-	committedBits.Collect(ch)
-	close(ch)
-	var out []string
-	for m := range ch {
-		var d dto.Metric
-		require.NoError(t, m.Write(&d))
-		labels := map[string]string{}
-		for _, l := range d.GetLabel() {
-			labels[l.GetName()] = l.GetValue()
-		}
-		if labels["node"] == node && labels["direction"] == "egress" {
-			out = append(out, labels["port"])
-		}
-	}
-	return out
 }
