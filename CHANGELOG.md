@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0-rc.80](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.79...v1.1.0-rc.80) (2026-12-29)
+
+
+### Bug Fixes
+
+* **gateway:** end audio batches where a producer commits ([#567](https://github.com/qvest-digital/mxl-k8s/issues/567)) ([0dcfaa3](https://github.com/qvest-digital/mxl-k8s/commit/0dcfaa352b2630fa818ccf24a8905ac5a0cb87c7))
+* **gateway:** leave a ring replaced within a second ([#566](https://github.com/qvest-digital/mxl-k8s/issues/566)) ([66e6e10](https://github.com/qvest-digital/mxl-k8s/commit/66e6e1028c4352adec46c4b3c8dc7708eed1eba8))
+* **merge:** give a late grain the skew budget in time ([#562](https://github.com/qvest-digital/mxl-k8s/issues/562)) ([c3a5370](https://github.com/qvest-digital/mxl-k8s/commit/c3a5370b8d46cedf230782a3ea061b6fd26b8fd7))
+* **operator:** report all committed placements in fabric metrics ([#564](https://github.com/qvest-digital/mxl-k8s/issues/564)) ([d594267](https://github.com/qvest-digital/mxl-k8s/commit/d5942674bab83b0ca5745a61d2e2da3fec10765a))
+
+
+### Miscellaneous
+
+* **deps:** update alpine/kubectl:1.38.0 docker digest to 3aadfa9 ([#565](https://github.com/qvest-digital/mxl-k8s/issues/565)) ([884042f](https://github.com/qvest-digital/mxl-k8s/commit/884042f7f632c2e2d45777957e73acd97e355a73))
+
 ## [1.1.0-rc.79](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.78...v1.1.0-rc.79) (2026-12-28)
 
 
