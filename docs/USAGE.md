@@ -412,8 +412,8 @@ selects the libmxl-fabrics provider for the cross-node transfer:
   that share a node.
 - `auto`: let libmxl-fabrics pick a provider at runtime.
 
-Only `tcp` is part of routine CI today. The non-`tcp` providers
-work in code but have not been exercised continuously.
+Routine CI moves media over `tcp` only. Treat `efa` as
+developer-only until it has been tested.
 
 ## See also
 
