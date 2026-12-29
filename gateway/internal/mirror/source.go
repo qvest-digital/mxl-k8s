@@ -295,7 +295,11 @@ type sharedSource struct {
 	// timestamp it was kept for. lastObservedOriginAt may be
 	// nil (the location carried no AppearedAt at open time); see
 	// originRotated for how that case is handled.
-	openedAt             time.Time
+	openedAt time.Time
+	// openedOnRing is whether libmxl took the ring for the current one
+	// right after the open. It compares inodes, and one that never matched
+	// says nothing about a later ring.
+	openedOnRing         bool
 	lastObservedOriginAt atomic.Pointer[time.Time]
 	keptFor              atomic.Pointer[time.Time]
 
@@ -704,10 +708,19 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// A producer's ring is there before the agent has published its
 	// origin, so the readers can be on it already, and are then kept.
 	// lastObservedOriginAt stays: a timestamp has whole seconds, so the
-	// next ring's can be the same.
-	if shared != nil && originRotated(shared.lastObservedOriginAt.Load(), originAt, shared.openedAt) &&
-		!shared.keepFor(*originAt) {
-		l.Info("flow origin rotated, reopening reader")
+	// next ring's can be the same. One opened after its origin was
+	// published has that timestamp already, and only libmxl can tell a
+	// ring that replaced its own within the second.
+	reopen := false
+	if shared != nil && originAt != nil {
+		if originRotated(shared.lastObservedOriginAt.Load(), originAt, shared.openedAt) {
+			reopen = !shared.keepFor(*originAt)
+		} else {
+			reopen = shared.onReplacedRing()
+		}
+	}
+	if reopen {
+		l.Info("flow origin rotated, reopening reader", "originAt", originAt)
 		for _, k := range r.closeSharedSource(shared) {
 			if k != req.NamespacedName {
 				r.reopenEvicted(ctx, k)
@@ -960,6 +973,7 @@ func (r *SourceReconciler) openShared(skey sourceKey, originAt *time.Time) (s *s
 	}
 	s.key = skey
 	s.openedAt = time.Now()
+	s.openedOnRing = s.onCurrentRing()
 	if originAt != nil {
 		t := *originAt
 		s.lastObservedOriginAt.Store(&t)
@@ -1222,8 +1236,25 @@ func (s *sharedSource) closeReader() {
 // reopened needlessly costs a pause. libmxl compares the two when it is
 // asked for an index the ring does not hold yet.
 func (s *sharedSource) onCurrentRing() bool {
-	if s.reader == nil || requireListed(s.handles.DomainPath(), s.key.flowID) != nil {
-		return false
+	return errors.Is(s.probeRing(), mxl.ErrOutOfRangeEarly)
+}
+
+// onReplacedRing reports whether the ring the source was opened on is no
+// longer the one in the flow's directory. False for a flow whose directory
+// is gone: its producer is, and there is nothing to reopen.
+func (s *sharedSource) onReplacedRing() bool {
+	return s.openedOnRing && errors.Is(s.probeRing(), mxl.ErrFlowInvalid)
+}
+
+// probeRing asks for an index no ring holds yet: ErrOutOfRangeEarly says
+// that the reader's ring is the one in the flow's directory, and
+// ErrFlowInvalid that it is not or that the directory holds none.
+func (s *sharedSource) probeRing() error {
+	if s.reader == nil {
+		return errors.New("no reader")
+	}
+	if err := requireListed(s.handles.DomainPath(), s.key.flowID); err != nil {
+		return err
 	}
 	var err error
 	if s.continuous {
@@ -1231,7 +1262,7 @@ func (s *sharedSource) onCurrentRing() bool {
 	} else {
 		_, err = s.reader.GetGrainNonBlocking(math.MaxUint64)
 	}
-	return errors.Is(err, mxl.ErrOutOfRangeEarly)
+	return err
 }
 
 // keepFor reports whether the source stays as it is for a producer that

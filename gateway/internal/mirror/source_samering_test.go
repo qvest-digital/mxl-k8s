@@ -1,6 +1,8 @@
 package mirror
 
 import (
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -143,6 +145,58 @@ func TestSource_AnOriginOfTheRingBeingReadReopensNothing(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A producer that restarts twice within a second has two rings under one
+// origin timestamp. A source opened on the first with that timestamp has
+// to leave it all the same, and stays where it is while the ring does.
+func TestSource_ARingReplacedWithinTheOriginsSecondIsReopened(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	flows := map[string][2]string{"video": {videoID, sharedFlowVideoDef}, "audio": {audioID, sharedFlowAudioDef}}
+	for name, flow := range flows {
+		t.Run(name, func(t *testing.T) {
+			f := newRingFixture(t, flow[0], flow[1], mxlv1alpha1.ProviderTCP, now)
+			w := f.ring(t)
+			for range 2 {
+				f.reconcile(t, "m0")
+				f.reconcile(t, "m1")
+			}
+			require.Equal(t, int32(1), f.opener.opens.Load(), "the source left the ring it is on")
+
+			// Gone: nothing to reopen until the next ring is there.
+			require.NoError(t, w.Close())
+			f.reconcile(t, "m0")
+			require.Equal(t, int32(1), f.opener.opens.Load())
+
+			w = f.ring(t)
+			defer func() { _ = w.Close() }()
+			f.reconcile(t, "m0")
+			f.reconcile(t, "m1")
+			assert.Equal(t, int32(2), f.opener.opens.Load(), "the source stayed on a replaced ring")
+			if name == "video" {
+				f.onRing(t, "m0", w, 5000)
+				f.onRing(t, "m1", w, 5001)
+			}
+		})
+	}
+}
+
+// libmxl takes a ring for a replaced one while its file's inode is not the
+// recorded one. Where that never matches, reopening on it would not end.
+func TestSource_ARingLibmxlNeverTakesForCurrentIsNotReopened(t *testing.T) {
+	f := newRingFixture(t, audioID, sharedFlowAudioDef, mxlv1alpha1.ProviderTCP, time.Now().Truncate(time.Second))
+	w := f.ring(t)
+	defer func() { _ = w.Close() }()
+	data := filepath.Join(f.opener.h.DomainPath(), audioID+".mxl-flow", "data")
+	b, err := os.ReadFile(data)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(data+".new", b, 0o644))
+	require.NoError(t, os.Rename(data+".new", data))
+	for range 3 {
+		f.reconcile(t, "m0")
+	}
+	require.ErrorIs(t, f.entry("m0").shared.probeRing(), mxl.ErrFlowInvalid)
+	assert.Equal(t, int32(1), f.opener.opens.Load(), "the source is reopened on every reconcile")
 }
 
 // libmxl gives a second provider's source the reader the first one holds,
