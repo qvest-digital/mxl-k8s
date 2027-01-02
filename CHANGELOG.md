@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0-rc.81](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.80...v1.1.0-rc.81) (2027-01-02)
+
+
+### Dependencies
+
+* **tools:** update module github.com/vektra/mockery/v3 to v3.10.0 ([#574](https://github.com/qvest-digital/mxl-k8s/issues/574)) ([019f16a](https://github.com/qvest-digital/mxl-k8s/commit/019f16adf9fd8de353c1d3af5248d6ae516a6d4e))
+
 ## [1.1.0-rc.80](https://github.com/qvest-digital/mxl-k8s/compare/v1.1.0-rc.79...v1.1.0-rc.80) (2026-12-29)
 
 
